@@ -483,6 +483,9 @@ export default function Settings() {
                 <Section title="Yoqish">
                   <Toggle label="Talabgor yuz tekshiruvi" checked={form.is_faceid_student} onChange={set('is_faceid_student')} disabled={!canManage} />
                   <Toggle label="Test davomida tekshirish" checked={form.is_faceid_exam} onChange={set('is_faceid_exam')} disabled={!canManage} />
+                  {/* Server liveness natijasisiz `face/verify/` ni rad etadi —
+                      eski clientlar yangilanmaguncha yoqmang. */}
+                  <Toggle label="Kirishda liveness majburiy (tirik odam, bosh burish)" checked={form.is_faceid_liveness} onChange={set('is_faceid_liveness')} disabled={!canManage || !form.is_faceid_student} />
                 </Section>
               </Grid>
               <Grid item xs={12} md={6}>

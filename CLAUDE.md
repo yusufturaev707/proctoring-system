@@ -344,9 +344,11 @@ dan. `FACE_MATCH_THRESHOLD` (42) — faqat sozlama kelmaganda.
   davomida yonib turardi. Shaxs moduli o'chiq, nigoh yoqilgan — yuz modeli
   faqat nigoh uchun chaqiriladi, analizatorga shaxs berilmaydi
   (`pipeline._analyse_face`); `identity_ready` modul yoqilganini ham talab qiladi.
-* **Ekrandagi ball qarordan keyin muzlaydi** va serverdagi yozuv bilan
-  aynan bir xil: `_verified_score` (`face/verify/` ga ketgani).
-  `_best_score` faqat muvaffaqiyatsiz urinishda.
+* **Ekranda o'xshashlik FOIZI YO'Q** (foydalanuvchi qarori; `score_label`
+  doim yashirin, ovalda ball chizilmaydi, xabarlarda son yo'q): ekran oldida
+  talabgor turadi va foizni ko'rib chegarani "tanlab" o'tish (burchak,
+  yorug'lik) osonlashardi. Ball log'da va `FaceVerificationLog.score` da;
+  `_verified_score` — `face/verify/` ga ketgani. Foizni QAYTARMANG.
 * **Hujjat tasdig'ida faqat «Davom etish»** (sarlavha, matn, "Rad etish"
   yo'q — 1366x768 da rasmni siqardi). `_on_reject` kodi va endpoint joyida.
 * **"Yuz yo'q" / "bir nechta yuz" — epizod, kadr EMAS**
@@ -454,6 +456,88 @@ etadi, qator rasmsiz yoziladi.
 
 **Server ballni qayta hisoblay olmaydi** (serverda ML runtime yo'q) — ball
 ishonchsiz qiymat; yagona haqiqiy kafolat — operatorning hujjat tasdig'i.
+
+### Kirishdagi LIVENESS (anti-spoofing) — 1:1 dan OLDIN
+
+Kamera oldida TIRIK odam (qog'oz/telefon/monitordagi rasm emas) VA aynan u
+pasportdagi odam. face-id-desktop'dan KO'CHIRILGAN (u yerda kamerada
+o'lchangan / haqiqiy xatolardan keyin kiritilgan qoidalar) —
+"soddalashtirish" uchun olib tashlamang. Promt: `client/docs/proctoring_liveness_prompt.md`.
+
+| Qatlam | Fayl |
+|---|---|
+| MiniFASNet ansambli, crop, gate, bosh burish (Qt'siz) | `proctoring/identity/face_liveness.py` |
+| holat mashinasi: IoU, ikkinchi yuz, uzilish, shaxsni bog'lash, 1:1, urinishlar | `proctoring/identity/entry_check.py` |
+| embedding'siz detektsiya + pose, `embed_face`, `check_pipeline`, `log_frame_cost` | `services/face_engine.py` |
+| kadr 640 enga, `EntryCheck.step` aniqlash thread'ida | `camera_worker._process_entry` |
+| UI matnlari, o'qlar, ESCALATED, server | `faceid_page._maybe_begin_entry` ... |
+
+* Nom `face_liveness` — `proctoring/camera/liveness.py` BOSHQA narsa (o'lik
+  DirectShow oqimi). Aralashtirmang.
+* **Tartib buzilmaydi**: detect -> faqat asosiy yuz uchun passiv -> bosh
+  burish (MAJBURIY, `.env` dan o'chmaydi) -> LIVE -> 1:1. LIVE'gacha embedding
+  solishtirilmaydi, serverga yuz ketmaydi. 1:1 — passiv urinishning
+  `best_real` embedding'i (burishdan OLDIN olingan) bilan, BITTA qaror
+  (`match_streak`/`fail_streak` liveness yo'lida ishlatilmaydi); chegara
+  `face.min_score_initial / 100`. Serverga ketadigan kadr — 1:1 dan keyingi
+  YANGI "real" kadr (`live_face_capture`, <= 2 s, o'sha odam).
+* **Preprocessing upstream (Silent-Face) bilan AYNAN** — clamp emas, oyna
+  siljiydi, +1; BGR 0..255, mean/std yo'q. UniFace crop'iga o'tkazmang.
+* **Kadr 640 enga keltiriladi** (`entry_check.to_liveness_frame`): px
+  chegaralar 640x480 da kalibrlangan, kamera esa 1280x720. Profil
+  `min_face_width` (kamera o'lchamida) shu masshtabga o'giriladi, kattasi
+  ishlaydi (`scaled_min_face_px`). Kamera o'lchamini o'zgartirmang — kamera
+  davriy FaceID/yozuvga uzatiladi.
+* **LIVE qotib qolmaydi** (oxirgi 8 yaroqli kadr >= 0.75 real, aks holda
+  `revoked`); filtrga tushgan kadr oynaga kirmaydi; bosh burish bosqichida
+  passiv model CHAQIRILMAYDI; `pose` (>30°) kadr burish uchun hisoblanadi,
+  `small`/`outside` — yo'q. Burish: |Δyaw| >= 15° + burun >= 0.08 o'sha tomonga
+  + kamida 1 oraliq kadr (sakrash = rasm almashtirish), istalgan tomonga.
+* **Urinishlar cheklangan** (`MAX_LIVENESS_ATTEMPTS` 3, `MAX_MATCH_ATTEMPTS` 2
+  -> ESCALATED, "nazoratchiga murojaat qiling"); `liveness_out_of_range`
+  (uzoq, chegarada) hisobga KIRMAYDI. Hisoblagich odam almashganda
+  NOLLANMAYDI (kadrdan chiqib-kirish cheklovni aylanib o'tmasin).
+  Operatorning «Qaytadan urinish» i — yangi `EntryCheck`; har ESCALATED
+  `face/attempt/` da iz qoldiradi.
+* **Fail-closed**: model/pose/SHA/sun'iy kadr bosqichi xatosi
+  (`FaceEngine.liveness_error`) — test boshlanmaydi, `liveness_unavailable`
+  (`face/attempt/`). Asosiy bosqichlar (detektor, ArcFace) sun'iy kadrda
+  yiqilsa dvigatel YUKLANMAGAN hisoblanadi. Pasport rasmiga liveness HECH
+  QACHON qo'llanmaydi; unda yuz yo'q — `passport_no_face`, qayta urinish yo'q.
+* **`landmark_3d_68` `app.models` dan AJRATILADI** (`_attach_pose_model`):
+  `app.get()` avvalgidek detektor + ArcFace (AI qatlami va davriy FaceID
+  narxi o'zgarmaydi), pose faqat `detect_faces` da. `LIVENESS_ENABLED=false`
+  bo'lsa ham yuklanadi (panel majburlashi mumkin).
+* MiniFASNet faqat CPU, intra=1, spinning o'chiq (`session_options`),
+  sessiya AYNAN SHA tekshirilgan baytlardan. O'lchangan (dev, CPU):
+  tekshiruv kadri ~57 ms (det 41, pose 12, liveness 5), ArcFace 36 ms —
+  CPU nashri yetadi; maqsadli eng sekin mashinada `log_frame_cost` qatoriga qarang.
+* Virtual kamera — nom bo'yicha (`discovery.looks_virtual` + `.env`
+  `VIRTUAL_CAMERA_DENYLIST`), `VIRTUAL_CAMERA_ACTION` block/flag; kamera nomi
+  payload'da. Xavfsizlik chegarasi EMAS.
+* Ekranda ball, sabab kodi, similarity YO'Q; log'da PINFL/ism/rasm YO'Q.
+* **Server**: `face/verify/` va `face/attempt/` `liveness` maydoni
+  (`proctoring/services/liveness.py` — oq ro'yxat bilan tozalanadi) ->
+  `FaceVerificationLog.liveness` + `ExamSession.meta.liveness`; panel
+  «Liveness» ustuni. `Setting.is_faceid_liveness` (standart O'CHIQ — eski
+  clientlar to'silmasin; client'ga `face.liveness_required`) yoqilsa server
+  `status != live` yoki bosh burilmagan so'rovni rad etadi va client `.env`
+  dan qat'i nazar liveness'ni ishlatadi. BU DALIL EMAS: client o'zgartirilishi
+  mumkin, serverda ML runtime yo'q (MiniFASNet'ni qayta ishlatib bo'lmaydi).
+* **Build**: `1k3d68.onnx` va `models/anti_spoof/*.onnx` MAJBURIY, noma'lum
+  `.onnx` — build to'xtaydi; `meanshape_68.pkl` bundle ILDIZIDAGI `objects/` ga
+  (insightface frozen'da `_MEIPASS/objects` dan o'qiydi). `installer/build_checks.py`:
+  Windows 10 1809 da yo'q tizim DLL'ini (`dxcore.dll`) statik import qiladigan
+  binary bo'lsa build to'xtaydi (ro'yxat `dist/gpu` kuzatuvidan). Tutun
+  tekshiruvida «liveness» bosqichi. `opengl32sw.dll` va ffmpeg QOLADI
+  (QtWebEngine, `cv2.VideoWriter`).
+* **Kalibrovka** — `client/tools/liveness_calibrate.py` (`capture`, `analyze`,
+  `match` — 1:1 chegara, `turns` — bosh burish log'dan). Qiymatlar
+  face-id-desktop'da BITTA kamerada o'lchangan: 3-5 xil kamera, turli yorug'lik,
+  20+ tirik odamda sinamaguncha ishlab chiqarishda kalit yoqilmasin.
+  Kadrlarda yuz bor — repoga qo'shmang.
+* Cheklovlar: oldindan yozilgan bosh burayotgan video (ayniqsa virtual kamera
+  orqali) va real-time deepfake nazariy o'tishi mumkin.
 
 ### AI proktorlik (kamera qatlami)
 

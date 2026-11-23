@@ -412,11 +412,12 @@ export default function SessionDetail() {
                   <TableCell align="right">Chegara</TableCell>
                   <TableCell align="center">Yuzlar</TableCell>
                   <TableCell>Natija</TableCell>
+                  <TableCell>Liveness</TableCell>
                   <TableCell>Kadr</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                <EmptyRow items={faceLogs.rows} loading={faceLogs.isLoading} colSpan={9} text="Yuz tekshiruvi yo‘q" />
+                <EmptyRow items={faceLogs.rows} loading={faceLogs.isLoading} colSpan={10} text="Yuz tekshiruvi yo‘q" />
                 {faceLogs.rows.map((log, index) => (
                   <TableRow key={log.id} hover>
                     <RowNumber index={faceLogs.offset + index} id={log.id} />
@@ -439,6 +440,9 @@ export default function SessionDetail() {
                         color={log.passed ? 'success' : 'error'}
                         label={log.passed ? 'O‘tdi' : 'O‘tmadi'}
                       />
+                    </TableCell>
+                    <TableCell>
+                      <LivenessChip liveness={log.liveness} />
                     </TableCell>
                     <TableCell>
                       <FaceImageCell log={log} />
@@ -597,6 +601,74 @@ function RiskBreakdownCard({
         </Stack>
       </CardContent>
     </Card>
+  )
+}
+
+/** ESCALATED sababi -> qisqa yorliq (client `entry_check.ESCALATE_*`). */
+const LIVENESS_ESCALATION: Record<string, string> = {
+  liveness_attempts: 'Tirik odam tasdiqlanmadi',
+  match_attempts: 'Pasportga mos kelmadi',
+  liveness_unavailable: 'Tekshiruv tizimi ishlamadi',
+  virtual_camera: 'Virtual kamera',
+  passport_no_face: 'Pasport rasmida yuz yo‘q',
+}
+
+/** Liveness holati -> (yorliq, rang). */
+const LIVENESS_STATUS: Record<string, [string, 'success' | 'warning' | 'error' | 'default']> = {
+  live: ['Tirik', 'success'],
+  spoof: ['Soxta yuz?', 'error'],
+  inconclusive: ['Aniqlanmadi', 'warning'],
+  unavailable: ['Tizim xatosi', 'warning'],
+  blocked: ['Bloklandi', 'error'],
+  error: ['Xato', 'warning'],
+}
+
+/**
+ * Kirishdagi LIVENESS izi (`FaceVerificationLog.liveness`, client qiymati).
+ *
+ * ISHONCHSIZ va bu ochiq aytiladi: client o'zgartirilishi mumkin, serverda
+ * esa MiniFASNet'ni qayta ishlatib bo'lmaydi — chip dalil emas, operatorga
+ * "nima bo'lgan" degan savolga yo'llanma. Tafsilot tooltip'da: ball va
+ * sabablar talabgorga emas, panel xodimiga ko'rinadi.
+ */
+function LivenessChip({ liveness }: { liveness?: ApiRecord | null }) {
+  if (!liveness || !Object.keys(liveness).length) {
+    return (
+      <Typography variant="caption" color="text.disabled">
+        —
+      </Typography>
+    )
+  }
+  const [statusLabel, statusColor] = LIVENESS_STATUS[liveness.status] ?? [String(liveness.status ?? '?'), 'default']
+  const escalation = liveness.escalation ? LIVENESS_ESCALATION[liveness.escalation] ?? liveness.escalation : ''
+  const virtual = Boolean(liveness.virtual_camera) || liveness.escalation === 'virtual_camera'
+  let label = statusLabel
+  let color = statusColor
+  if (liveness.status === 'live' && liveness.challenge_passed) label = 'Tirik · bosh burildi'
+  if (escalation && liveness.escalation !== 'match_attempts') {
+    label = escalation
+    color = liveness.escalation === 'liveness_unavailable' || liveness.escalation === 'passport_no_face' ? 'warning' : 'error'
+  }
+  if (virtual && liveness.escalation !== 'virtual_camera') {
+    label = `${label} · virtual kamera`
+    color = 'error'
+  }
+  const lines = [
+    liveness.score != null ? `Liveness ball: ${Number(liveness.score).toFixed(3)} (real ${Math.round(Number(liveness.real_ratio ?? 0) * 100)}%, ${liveness.frames_used ?? '?'} kadr)` : '',
+    liveness.yaw_delta != null ? `Bosh burish: ${liveness.yaw_delta}°` : '',
+    liveness.similarity != null ? `1:1 similarity: ${liveness.similarity} (chegara ${liveness.verify_threshold})` : '',
+    `Urinishlar: ${liveness.attempts ?? 0} (rad ${liveness.rejected_attempts ?? 0}, 1:1 ${liveness.match_attempts ?? 0})`,
+    Array.isArray(liveness.reasons) && liveness.reasons.length ? `Sabablar: ${liveness.reasons.join(', ')}` : '',
+    liveness.multiple_faces ? `Kadrda bir nechta yuz: ${liveness.multiple_faces} marta` : '',
+    liveness.camera ? `Kamera: ${liveness.camera}` : '',
+    liveness.app_version ? `Client: ${liveness.app_version}` : '',
+    liveness.error ? `Xato: ${liveness.error}` : '',
+    'Client qiymati — audit izi, dalil emas.',
+  ].filter(Boolean)
+  return (
+    <Tooltip title={<Box sx={{ whiteSpace: 'pre-line' }}>{lines.join('\n')}</Box>}>
+      <Chip size="small" variant="outlined" color={color} label={label} />
+    </Tooltip>
   )
 }
 

@@ -8,6 +8,8 @@ qo'shadi — bu ingest yo'lida keraksiz yuk.
 """
 
 from django.conf import settings
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from apps.common.utils.validators import (
@@ -125,6 +127,27 @@ class EmbeddingField(serializers.ListField):
         return value
 
 
+@extend_schema_field(OpenApiTypes.OBJECT)
+class LivenessField(serializers.Field):
+    """
+    Kirishdagi liveness natijasi: `dict` (JSON so'rov) yoki JSON satr (multipart).
+
+    Faqat ma'lum kalitlar va chegaralangan turlar qoladi
+    (`services/liveness.py:clean`). Qiymat ISHONCHSIZ — audit izi.
+    """
+
+    def to_internal_value(self, data):
+        from apps.proctoring.services import liveness as liveness_service
+
+        try:
+            return liveness_service.parse(data)
+        except liveness_service.InvalidLiveness as exc:
+            raise serializers.ValidationError(str(exc))
+
+    def to_representation(self, value):
+        return value
+
+
 class FaceVerifySerializer(serializers.Serializer):
     """
     Kirishdagi yuz tekshiruvi — MOSLIK TASDIQLANGAN holat.
@@ -163,6 +186,10 @@ class FaceVerifySerializer(serializers.Serializer):
     # saqlash bir xil rasmni yuzlab marta diskka yozardi.
     reference_image = serializers.FileField(required=False, allow_null=True)
     image_key = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    #: Kirishdagi liveness (`services/liveness.py`). Panel kaliti
+    #: (`Setting.is_faceid_liveness`) yoqilgan bo'lsa MAJBURIY — servis tekshiradi
+    #: (profil faqat challenge ochilgach ma'lum), serializer emas.
+    liveness = LivenessField(required=False, allow_null=True)
 
     # "embedding yoki score shart" qoidasi BU YERDA EMAS: u imtihon
     # profiliga bog'liq (`Setting.is_faceid_student`) va profil faqat
@@ -190,6 +217,10 @@ class FaceAttemptSerializer(serializers.Serializer):
     #: turgan edi?" degan savol eng qimmatli va unga javob
     #: ikkita rasmni yonma-yon qo'yib beriladi.
     reference_image = serializers.FileField(required=False, allow_null=True)
+    #: Liveness natijasi: rad etilgan urinishlar (spoof/bosh burilmadi), 1:1
+    #: mos kelmasligi, tizim xatosi (`liveness_unavailable`), virtual kamera,
+    #: pasport rasmida yuz yo'q — sessiyasiz iz (`escalation`, `outcome`).
+    liveness = LivenessField(required=False, allow_null=True)
 
 
 class PeriodicFaceSerializer(serializers.Serializer):

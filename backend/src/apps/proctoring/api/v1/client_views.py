@@ -994,6 +994,7 @@ class FaceVerifyView(ClientBaseView):
             device=device,
             computer=computer,
             ip_address=ip_address,
+            liveness=data.get("liveness") or {},
         )
 
         raw_token = session_service.issue_session_token(session)
@@ -1053,6 +1054,7 @@ class FaceAttemptView(ClientBaseView):
             reference_image=_face_image_bytes(data.get("reference_image")),
             device=device,
             computer=computer,
+            liveness=data.get("liveness") or {},
         )
         return Response(result, status=status.HTTP_201_CREATED)
 

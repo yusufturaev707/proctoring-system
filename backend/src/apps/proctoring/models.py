@@ -619,6 +619,14 @@ class FaceVerificationLog(models.Model):
     # marta diskka yozardi.
     reference_image_path = models.CharField(max_length=500, blank=True, default="")
     image_purge_after = models.DateTimeField(blank=True, null=True, db_index=True)
+    #: KIRISHDAGI LIVENESS natijasi (client `entry_check.summary`): holat, ball,
+    #: real ulushi, kadrlar, modellar bo'yicha ball, bosh burish (o'tdimi, yaw
+    #: o'zgarishi), urinishlar, rad etish sabablari, 1:1 similarity va chegara,
+    #: kamera nomi, virtual kamera / bir nechta yuz hodisalari, versiya, model
+    #: SHA'lari, LIVE kadrning `bbox` i (`image_path` dagi kadr koordinatalarida).
+    #: PINFL, ism va rasm YO'Q. Client qiymati — ISHONCHSIZ (audit uchun, dalil
+    #: emas): serverda ML runtime yo'q va uni qayta hisoblab bo'lmaydi.
+    liveness = models.JSONField(default=dict, blank=True)
 
     occurred_at = models.DateTimeField(db_index=True)
     received_at = models.DateTimeField(auto_now_add=True)

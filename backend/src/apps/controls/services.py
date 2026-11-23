@@ -106,6 +106,8 @@ def _serialize(setting) -> dict:
         "face": {
             "enabled_student": setting.is_faceid_student,
             "enabled_in_exam": setting.is_faceid_exam,
+            # Kirishda liveness majburiy (`Setting.is_faceid_liveness`).
+            "liveness_required": setting.is_faceid_liveness,
             "interval": setting.faceid_interval,
             "max_fail": setting.faceid_max_fail,
             "warning_timeout": setting.warning_timeout,
@@ -477,6 +479,7 @@ def _default_config() -> dict:
         "face": {
             "enabled_student": True,
             "enabled_in_exam": True,
+            "liveness_required": False,
             "interval": 10,
             "max_fail": 3,
             "warning_timeout": 5,

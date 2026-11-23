@@ -55,6 +55,7 @@ from apps.proctoring.models import (
 )
 from apps.controls import offers as offer_services
 from apps.proctoring.services import state as session_state
+from apps.proctoring.services import liveness as liveness_service
 
 logger = logging.getLogger(__name__)
 
@@ -427,6 +428,7 @@ def verify_initial_face(
     device=None,
     computer=None,
     ip_address: str = "",
+    liveness: dict | None = None,
 ) -> ExamSession:
     """
     Sessiyani yaratadi va yuz etalonini qayd etadi.
@@ -472,6 +474,8 @@ def verify_initial_face(
     config = controls_services.get_client_config(exam)
     face_required = bool(config["face"]["enabled_student"])
     threshold = int(config["face"]["min_score_initial"])
+    liveness = dict(liveness or {})
+    liveness_required = face_required and bool(config["face"].get("liveness_required"))
 
     # Etalonni olish uchun aynan bitta yuz ko'rinishi shart.
     if face_required and (not embedding or faces_detected != 1):
@@ -483,6 +487,21 @@ def verify_initial_face(
         raise FaceVerificationFailed(
             "Kamerada aynan bitta yuz aniq ko'rinishi kerak "
             f"(topilgani: {faces_detected})"
+        )
+
+    # LIVENESS (panel kaliti `Setting.is_faceid_liveness`): tirik odam VA bosh
+    # burilgan natijasiz sessiya OCHILMAYDI. Bu PROTOKOL talabi — o'zgartirilgan
+    # client'ga qarshi kafolat emas (serverda ML runtime yo'q): u eski yoki
+    # liveness o'chirilgan client'dan talabgorni o'tkazmaydi.
+    if liveness_required and not liveness_service.passed(liveness):
+        _log_face_attempt(
+            pinfl=pending.get("pinfl", ""),
+            faces_detected=faces_detected,
+            reason=liveness_service.refusal_reason(liveness),
+        )
+        raise FaceVerificationFailed(
+            "Kamera oldida tirik odam tasdiqlanmadi (liveness) — dasturni yangilang "
+            "yoki nazoratchiga murojaat qiling"
         )
 
     # Chegaradan past ball bilan kelgan client SHARTNOMANI buzgan:
@@ -560,6 +579,7 @@ def verify_initial_face(
             # tekshiruvning ikki tomoni va bittasini qoldirish
             # yarim dalil berardi.
             image_purge_after=image_purge_after or reference_purge,
+            liveness=liveness,
             occurred_at=timezone.now(),
         )
     except Exception:
@@ -571,7 +591,10 @@ def verify_initial_face(
     # Shaxs hali tasdiqlanmagan — operator hujjat bilan tasdiqlamaguncha
     # `issue_exam_access` imtihonni ochmaydi. Hodisa YARATILMAYDI: bu holat
     # har bir sessiyada uchraydi, ya'ni hodisa oqimida sof shovqin bo'lardi.
-    session.meta = {**(session.meta or {}), "identity": {"verified": False}}
+    meta = {**(session.meta or {}), "identity": {"verified": False}}
+    if liveness:
+        meta["liveness"] = liveness_service.session_meta(liveness)
+    session.meta = meta
     session.save(update_fields=["meta", "updated_at"])
 
     return session
@@ -586,9 +609,15 @@ def record_entry_face_failure(
     reference_image: bytes | None = None,
     device=None,
     computer=None,
+    liveness: dict | None = None,
 ) -> dict:
     """
     Kirishda MOS KELMAGAN urinish: rasm va ball, SESSIYASIZ.
+
+    Liveness yo'lida bu yerga 1:1 mos kelmasligidan tashqari liveness
+    ESCALATED (spoof, bosh burilmadi), tizim xatosi (`liveness_unavailable`),
+    virtual kamera va pasport rasmida yuz yo'qligi ham keladi — sababi
+    `liveness.escalation` / `outcome` da, ball bo'lmasligi mumkin (0).
 
     NIMA UCHUN ALOHIDA YO'L. Sessiya faqat moslik tasdiqlangach
     ochiladi, ya'ni "kira olmadi" holatini sessiyaga bog'lab
@@ -642,13 +671,19 @@ def record_entry_face_failure(
             image_path=image_path,
             reference_image_path=reference_path,
             image_purge_after=image_purge_after or reference_purge,
+            liveness=dict(liveness or {}),
             occurred_at=occurred_at,
         )
     except Exception:
         face_images.discard(image_path)
         face_images.discard(reference_path)
         raise
-    _push_face_result(log_row)
+    if liveness_service.is_technical(log_row.liveness):
+        # Tizim/kamera/pasport rasmi muammosi — platformaga "yuz o'tmadi" emas.
+        logger.info("Kirish urinishi platformaga yuborilmadi: texnik sabab %s",
+                    log_row.liveness.get("escalation"))
+    else:
+        _push_face_result(log_row)
 
     # Urinishlar SUTKA emas, 12 soat oynasida sanaladi: bir kunda
     # ikkita seans bo'lishi mumkin va ertalabki urinishlar kechki

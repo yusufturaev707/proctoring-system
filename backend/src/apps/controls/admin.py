@@ -31,7 +31,7 @@ class SettingAdmin(admin.ModelAdmin):
             "FaceID",
             {
                 "fields": (
-                    "is_faceid_student", "is_faceid_exam",
+                    "is_faceid_student", "is_faceid_exam", "is_faceid_liveness",
                     "faceid_min_score_student", "faceid_min_score_exam",
                     "faceid_interval", "faceid_max_fail", "warning_timeout",
                     "faceid_audit_rate",

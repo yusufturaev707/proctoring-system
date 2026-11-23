@@ -369,6 +369,20 @@ class Setting(SoftDeleteModel):
     # --- FaceID ---
     is_faceid_student = models.BooleanField(_("Talabgor yuz tekshiruvi"), default=True)
     is_faceid_exam = models.BooleanField(_("Test davomida yuz tekshiruvi"), default=True)
+    #: Kirishda LIVENESS (anti-spoofing) MAJBURIY: client tirik odamni
+    #: (qog'oz/telefon/monitordagi rasm emas) MiniFASNet + bosh burish bilan
+    #: tekshiradi va natijani `face/verify/` ga yuboradi
+    #: (`client/proctoring/identity/entry_check.py`). Yoqilsa server liveness
+    #: natijasisiz yoki `status != live` / bosh burilmagan so'rovni RAD ETADI,
+    #: client esa `.env` `LIVENESS_ENABLED` dan qat'i nazar liveness'ni ishlatadi.
+    #: Standart O'CHIQ: eski clientlar liveness yubormaydi va yoqilgan kalit
+    #: ularni to'sardi — clientlar yangilangach yoqiladi. BU DALIL EMAS: client
+    #: o'zgartirilishi mumkin, serverda ML runtime yo'q (qayta hisoblab
+    #: bo'lmaydi) — kalit protokolni majburlaydi, natija va kadr esa
+    #: `FaceVerificationLog.liveness` da audit uchun saqlanadi.
+    is_faceid_liveness = models.BooleanField(
+        _("Kirishda liveness majburiy"), default=False
+    )
     #: Test platformasi (WebView) o'z FaceID'si uchun kamerani so'rasa
     #: — ruxsat. Standart RAD: kamera talabgorga qaratilgan qurilma va
     #: uni imtihon sahifasiga berish ongli qaror bo'lishi kerak. Faqat

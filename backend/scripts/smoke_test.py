@@ -364,15 +364,75 @@ data = body(resp)
 check("face attempt 201", resp.status_code == 201, f"{resp.status_code} {data}")
 check("urinish sanaldi", data.get("data", {}).get("attempts", 0) >= 1, str(data))
 
+# KIRISHDAGI LIVENESS (client `entry_check.summary`). Imtihon profilida
+# `Setting.is_faceid_liveness` yoqilgan bo'lsa server liveness'siz so'rovni
+# rad etadi — avval shu tekshiriladi (challenge sarflanadi, shuning uchun
+# keyin yangi qidiruv), keyin haqiqiy client kabi liveness bilan.
+from apps.controls import services as _controls_services  # noqa: E402
+
+_liveness_required = bool(
+    _controls_services.get_client_config(exam)["face"].get("liveness_required")
+)
+LIVENESS = {
+    "status": "live", "score": 0.93, "real_ratio": 1.0, "frames_used": 8,
+    "per_model": {"MiniFASNetV2": 0.94, "MiniFASNetV1SE": 0.92},
+    "challenge_passed": True, "yaw_delta": 17.5, "elapsed_ms": 2300, "attempts": 1,
+    "rejected_attempts": 0, "match_attempts": 0, "reasons": [], "similarity": 0.92,
+    "verify_threshold": 0.4, "multiple_faces": 0, "revoked": 0,
+    "bbox": [210.0, 70.0, 410.0, 280.0], "frame_size": [640, 360],
+    "camera": "Smoke Webcam", "virtual_camera": False, "app_version": "smoke",
+    "models": {"MiniFASNetV2": "b3" * 32}, "pinfl": "31234567890123",
+}
 path = "/api/v1/client/face/verify/"
-# Ball ham yuboriladi: solishtirishni client bajargan.
-resp = client.post(path, data=json.dumps({"challenge": challenge, "embedding": embedding,
-                                          "score": 92, "faces_detected": 1}),
-                   content_type="application/json", **signed(path))
+if _liveness_required:
+    resp = client.post(path, data=json.dumps({"challenge": challenge, "embedding": embedding,
+                                              "score": 92, "faces_detected": 1}),
+                       content_type="application/json", **signed(path))
+    check("liveness'siz face verify rad etildi (profil talab qiladi)",
+          resp.status_code == 403
+          and body(resp).get("error", {}).get("code") == "face_verification_failed",
+          f"{resp.status_code} {body(resp)}")
+    _lookup = "/api/v1/client/candidate/lookup/"
+    resp = client.post(_lookup, data=json.dumps({"pinfl": "31234567890123", "exam_id": exam.pk,
+                                                 **MACHINE}),
+                       content_type="application/json", **signed(_lookup))
+    challenge = (body(resp).get("data") or {}).get("challenge", "")
+    check("yangi challenge (liveness rad etilgandan keyin)", bool(challenge),
+          f"{resp.status_code} {body(resp)}")
+else:
+    print("  (profil liveness talab qilmaydi — rad etish tekshiruvi o'tkazib yuborildi)")
+
+# Ball ham yuboriladi: solishtirishni client bajargan. Liveness — haqiqiy
+# client'dagidek MULTIPART'da JSON satr (rasm bilan birga).
+
+import io as _io  # noqa: E402
+
+from PIL import Image as _Image  # noqa: E402
+
+_buffer = _io.BytesIO()
+_Image.new("RGB", (640, 360), (120, 130, 140)).save(_buffer, "JPEG", quality=90)
+_jpeg = _buffer.getvalue()
+from django.core.files.uploadedfile import SimpleUploadedFile  # noqa: E402
+
+resp = client.post(path, data={
+    "challenge": challenge, "embedding": json.dumps(embedding), "score": "92",
+    "faces_detected": "1", "liveness": json.dumps(LIVENESS),
+    "image": SimpleUploadedFile("face.jpg", _jpeg, content_type="image/jpeg"),
+}, **signed(path))
 data = body(resp)
 check("face verify 201", resp.status_code == 201, f"{resp.status_code} {data}")
-session_token = data.get("data", {}).get("proctoring_session_token", "")
+session_token = (data.get("data") or {}).get("proctoring_session_token", "")
 check("sessiya tokeni qaytdi", bool(session_token))
+_session = ExamSession.objects.filter(public_id=(data.get("data") or {}).get("session", {}).get("public_id")).first()
+_entry_log = _session.face_logs.order_by("-id").first() if _session else None
+check("liveness izi saqlandi (FaceVerificationLog.liveness)",
+      bool(_entry_log) and _entry_log.liveness.get("status") == "live"
+      and _entry_log.liveness.get("challenge_passed") is True,
+      str(_entry_log.liveness if _entry_log else None))
+check("liveness izida JSHSHIR yo'q (oq ro'yxat)",
+      bool(_entry_log) and "pinfl" not in _entry_log.liveness, str(_entry_log and _entry_log.liveness))
+check("sessiya meta.liveness", bool(_session) and (_session.meta or {}).get("liveness", {}).get("camera") == "Smoke Webcam",
+      str(_session and _session.meta))
 
 # Operator tasdiqlamaguncha imtihon OCHILMASLIGI kerak.
 path = "/api/v1/client/exam/access/"

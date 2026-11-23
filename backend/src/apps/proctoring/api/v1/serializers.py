@@ -222,6 +222,8 @@ class FaceVerificationLogSerializer(serializers.ModelSerializer):
         fields = (
             "id", "session", "exam", "pinfl", "stage", "stage_display", "source",
             "score", "threshold", "passed", "faces_detected",
+            # Kirishdagi liveness izi (client qiymati, ISHONCHSIZ — audit uchun).
+            "liveness",
             "image_url", "reference_image_url", "occurred_at",
         )
 
