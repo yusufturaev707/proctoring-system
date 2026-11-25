@@ -634,6 +634,14 @@ class DeviceRegisterView(APIView):
                 )
 
         if computer is None:
+            # Xabarda client YUBORGAN qiymatlar: placeholder plata'li
+            # mashinada (`03000200-...`) client UUID'ni MAC'dan yasaydi
+            # (`client/services/system_info.py:_derived_uuid`) va u
+            # `wmic csproduct` ko'rsatganidan BOSHQA. Usiz administrator
+            # wmic qiymatini kiritib, mashina baribir "topilmadi" bo'lardi.
+            # MAC kanonik shaklda - panel va Excel'dagi bilan bir xil.
+            shown_uuid = data.get("machine_uuid") or "aniqlanmadi"
+            shown_mac = normalize_mac(data.get("mac_address")) or "aniqlanmadi"
             logger.info(
                 "Qurilma ro'yxatdan o'ta olmadi: uuid=%s mac=%s lan_ip=%s manba_ip=%s bino=%s",
                 data.get("machine_uuid") or "-",
@@ -649,8 +657,11 @@ class DeviceRegisterView(APIView):
                     "error": {
                         "code": "computer_not_found",
                         "message": (
-                            "Bu kompyuter bazada topilmadi. Administrator uni "
-                            "Machine UUID bilan ro'yxatga qo'shishi kerak."
+                            "Bu kompyuter bazada topilmadi (Machine UUID: {uuid}, "
+                            "MAC: {mac}). Administrator uni AYNAN shu Machine UUID "
+                            "va MAC bilan ro'yxatga qo'shishi kerak.".format(
+                                uuid=shown_uuid, mac=shown_mac,
+                            )
                         ),
                         "details": {
                             "machine_uuid": data.get("machine_uuid", ""),

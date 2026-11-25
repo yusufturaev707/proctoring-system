@@ -193,6 +193,20 @@ class RegisterPairTests(TestCase):
         self.assertEqual(response.status_code, 404, response.content)
         self.assertNotIn(self.device_a.device_id, response.content.decode())
 
+    def test_not_found_message_names_the_pair_the_client_sent(self):
+        """Placeholder plata'da client UUID'ni o'zi yasaydi - administrator uni faqat xabardan biladi."""
+        response = self.register("2c-f0-5d-77-bb-0b")
+        message = response.json()["error"]["message"]
+        self.assertIn(f"Machine UUID: {UUID}", message)
+        self.assertIn(f"MAC: {MAC_B}", message)  # kanonik shakl - panel bilan bir xil
+
+        response = self.client.post(
+            reverse("device-register"), {"mac_address": FOREIGN_MAC, "app_version": "1.0.0"},
+            format="json", REMOTE_ADDR="8.8.8.8",
+        )
+        self.assertEqual(response.status_code, 404, response.content)
+        self.assertIn("Machine UUID: aniqlanmadi", response.json()["error"]["message"])
+
     def test_same_machine_gets_its_device_id_back(self):
         """Juftlik mos - izi hali eski `muid:<UUID>` bo'lsa ham o'sha mashina."""
         response = self.register("2c-f0-5d-77-bb-0a")
