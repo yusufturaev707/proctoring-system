@@ -495,6 +495,7 @@ def _ensure_not_in_exam(booking: ComputerBooking) -> None:
         raise SeatInUse(extra={"session": str(session.public_id), "status": session.status})
 
 
+@transaction.atomic
 def release(booking: ComputerBooking) -> ComputerBooking:
     """
     Joyni bo'shatadi (panel, Django admin). Kompyuterning "ishchi"
@@ -505,8 +506,18 @@ def release(booking: ComputerBooking) -> ComputerBooking:
     va bittasida unutilgan tekshiruv butun qoidani bekor qilardi.
     Imtihondagi talabgorning joyi faqat sessiya orqali bo'shaydi
     (`release_after_session`).
+
+    QATOR QULF OSTIDA qayta o'qiladi (`assign`, `claim_for_session` bilan
+    bir xil): `booking` so'rov boshida olingan. Shu orada joyga BOSHQA
+    talabgor ko'chirilgan bo'lsa u bo'shatilmaydi — chaqiruvchi ko'rgan
+    talabgorni bo'shatish so'ralgan, yangisini emas. Obyekt joriy holat
+    bilan qaytadi.
     """
-    if booking.is_booked:
+    seen_pinfl = booking.pinfl
+    booking.refresh_from_db(
+        from_queryset=ComputerBooking.objects.select_for_update(of=("self",))
+    )
+    if booking.is_booked and booking.pinfl == seen_pinfl:
         _ensure_not_in_exam(booking)
         _clear(booking)
     return booking

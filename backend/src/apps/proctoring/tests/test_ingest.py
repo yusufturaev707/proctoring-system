@@ -150,7 +150,7 @@ class BroadcastDetailTests(TestCase):
     """
 
     def test_extracts_whitelisted_keys(self):
-        detail = ingest._broadcast_detail(
+        detail = ingest.broadcast_detail(
             {"processes": ["AnyDesk.exe"], "count": 2, "repeats": 7}
         )
         self.assertEqual(
@@ -158,7 +158,7 @@ class BroadcastDetailTests(TestCase):
         )
 
     def test_peripheral_detail(self):
-        detail = ingest._broadcast_detail({
+        detail = ingest.broadcast_detail({
             "kind": "storage", "label": "Kingston DataTraveler",
             "drives": ["E: KINGSTON 14.4 GB"], "at_start": True, "serial": "60A44C4138",
         })
@@ -174,13 +174,13 @@ class BroadcastDetailTests(TestCase):
         Buzilgan client har hodisaga o'zicha maydon qo'shsa, ular
         kanaldan o'tib ketardi.
         """
-        detail = ingest._broadcast_detail(
+        detail = ingest.broadcast_detail(
             {"count": 1, "kelajakdagi_kalit": "x", "screenshot_key": "maxfiy/yo'l"}
         )
         self.assertEqual(detail, {"count": 1})
 
     def test_truncates_long_text(self):
-        detail = ingest._broadcast_detail({"reason": "x" * 5_000})
+        detail = ingest.broadcast_detail({"reason": "x" * 5_000})
         self.assertEqual(len(detail["reason"]), ingest._DETAIL_TEXT_LIMIT)
 
     def test_caps_list_length_and_item_length(self):
@@ -191,7 +191,7 @@ class BroadcastDetailTests(TestCase):
         buferini (`capacity` 2000) to'ldirib, BARCHA proktorlarning
         kanalini o'ldirardi.
         """
-        detail = ingest._broadcast_detail(
+        detail = ingest.broadcast_detail(
             {"processes": ["p" * 500] * 50}
         )
         self.assertEqual(len(detail["processes"]), ingest._DETAIL_LIST_LIMIT)
@@ -200,13 +200,13 @@ class BroadcastDetailTests(TestCase):
     def test_accepts_json_string(self):
         """`_broadcast` ga payload allaqachon JSON satr bo'lib keladi."""
         self.assertEqual(
-            ingest._broadcast_detail('{"count": 3}'), {"count": 3}
+            ingest.broadcast_detail('{"count": 3}'), {"count": 3}
         )
 
     def test_malformed_input_returns_empty(self):
         for value in ("json emas", None, "[]", 42, ["a"]):
             with self.subTest(value=value):
-                self.assertEqual(ingest._broadcast_detail(value), {})
+                self.assertEqual(ingest.broadcast_detail(value), {})
 
     def test_nested_structures_are_dropped(self):
         """
@@ -216,11 +216,11 @@ class BroadcastDetailTests(TestCase):
         chuqurligi cheklanmagan struktura o'lchamni ham, frontenddagi
         ko'rsatishni ham nazoratdan chiqarardi.
         """
-        detail = ingest._broadcast_detail({"reason": {"ichki": {"yana": 1}}})
+        detail = ingest.broadcast_detail({"reason": {"ichki": {"yana": 1}}})
         self.assertEqual(detail, {})
 
     def test_booleans_survive(self):
-        self.assertEqual(ingest._broadcast_detail({"count": True}), {"count": True})
+        self.assertEqual(ingest.broadcast_detail({"count": True}), {"count": True})
 
 
 class PushEventTests(RedisStateMixin, TestCase):

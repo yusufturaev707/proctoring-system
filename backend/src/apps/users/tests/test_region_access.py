@@ -360,6 +360,28 @@ class PanelPagesScopeTests(_Base):
         forced = self.client.get("/api/v1/sessions/live/", {"region": self.away.pk})
         self.assertEqual(self.ids(forced), {self.home_session.pk})
 
+    def test_live_events_backfill_stays_in_region(self):
+        """Lentani to'ldirish ham: so'rovdagi BEGONA bino tashlanadi."""
+        from datetime import timedelta
+
+        from apps.proctoring.models import ProctoringEvent
+
+        now = timezone.now()
+        for session in (self.home_session, self.away_session):
+            ProctoringEvent.objects.create(
+                session=session, type="rdp_detected", severity=4, occurred_at=now, payload={}
+            )
+        response = self.client.get(
+            "/api/v1/sessions/live-events/",
+            {
+                "zones": f"{self.home_zone.pk},{self.away_zone.pk}",
+                "since": (now - timedelta(minutes=1)).isoformat(),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        rows = response.json()["data"]["results"]
+        self.assertEqual({row["session_id"] for row in rows}, {self.home_session.pk})
+
     def test_technical_problems(self):
         self.assertEqual(
             self.ids(self.client.get("/api/v1/technical-problems/")), {self.home_problem.pk}

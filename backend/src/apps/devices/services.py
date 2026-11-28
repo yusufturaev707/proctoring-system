@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from datetime import timedelta
 from urllib.parse import quote
 
 from django.conf import settings
@@ -221,17 +222,30 @@ def check_client_login(*, user, device_id: str, ip_address: str) -> None:
     faqat server ko'rgan manzil `AllowedPublicIp` dagi aniq IP yozuvi
     bo'lsa (`controls.services.building_public_ip`); aks holda
     tozalanadi — bino kanali o'zgarsa eski manzil qolib ketmasin.
+
+    IP'dan keyin — VILOYAT (`operator_region_error`): parol va manzil
+    to'g'ri, lekin hisob boshqa viloyatniki. Tartib ataylab: ruxsatsiz
+    tarmoq — asosiy sabab, uning xabari (server ko'rgan IP) birinchi.
     """
     from apps.common.exceptions import IpNotAllowed
     from apps.controls import services as controls_services
 
     device = (
-        DeviceToken.objects.select_related("computer").filter(device_id=device_id).first()
+        DeviceToken.objects.select_related(
+            "computer", "computer__zone", "computer__zone__region"
+        ).filter(device_id=device_id).first()
         if device_id
         else None
     )
     zone_id = device.computer.zone_id if device is not None and device.computer_id else None
     allowed = controls_services.is_ip_allowed(ip_address, zone_id)
+    region_error = (
+        operator_region_error(
+            user, device=device, ip_address=ip_address, where="login", log_soft=True
+        )
+        if allowed
+        else None
+    )
 
     access_logger.info(
         "KIRISH | xodim=%s qurilma=%s manba_ip=%s bino=%s | ruxsat=%s",
@@ -239,8 +253,10 @@ def check_client_login(*, user, device_id: str, ip_address: str) -> None:
         device.device_id if device is not None else "-",
         ip_address,
         zone_id or "-",
-        "HA" if allowed else "YO'Q",
+        "HA" if allowed and region_error is None else "YO'Q",
     )
+    if region_error is not None:
+        raise region_error
     if not allowed:
         empty = controls_services.allowlist_empty()
         raise IpNotAllowed(
@@ -256,6 +272,113 @@ def check_client_login(*, user, device_id: str, ip_address: str) -> None:
         public_ip = controls_services.building_public_ip(ip_address)
         if public_ip != device.public_ip:
             DeviceToken.objects.filter(pk=device.pk).update(public_ip=public_ip)
+
+
+def machine_region(device, ip_address: str):
+    """
+    Mashina qaysi VILOYATDA — `Region` yoki `None`.
+
+    Avval qurilma zanjiri (qurilma -> kompyuter -> bino -> viloyat):
+    u serverdagi yozuv bilan bog'langan va `is_ip_allowed(ip, zone)`
+    uni server ko'rgan manzil bilan tasdiqlaydi. Qurilma yo'q bo'lsa —
+    server ko'rgan manzil qaysi binoning IP/tarmog'iga tushishi
+    (`resolve_zone_by_ip`). Client aytgan qiymat (bino, viloyat) bu yerga
+    KELMAYDI: uni o'zgartirib boshqa viloyatni tanlash mumkin edi.
+
+    Qoida BITTA: operator tekshiruvi (`operator_region_problem`) va Ctrl+Q
+    dagi viloyat chiqish paroli (`ExitVerifyView`) shu funksiyadan.
+    """
+    zone = getattr(getattr(device, "computer", None), "zone", None)
+    if zone is not None and zone.region_id:
+        return zone.region
+    zone = resolve_zone_by_ip(ip_address)
+    return zone.region if zone is not None else None
+
+
+def operator_region_problem(user, *, device, ip_address: str):
+    """
+    Xodim shu mashinada ishlay oladimi — VILOYAT bo'yicha.
+
+    `None` — ha; aks holda tavsif `{"reason", "user_region",
+    "machine_region"}` (qaror — `operator_region_error`, sozlamaga bog'liq;
+    ajratish `verify_machine` / `_machine_allowed` dagi kabi: tavsifni
+    sozlamasiz sinab bo'ladi).
+
+      * respublika roli (`Role.is_global`) va superuser — hamma joyda;
+      * viloyat roli, viloyati yo'q (`User.lacks_region`) — `no_region`:
+        qaysi mashinalarda ishlashi noma'lum hisob hech qayerda ishlamaydi
+        (panelda ham shunday — `HasRegionAssignment`);
+      * mashina viloyati aniqlanmadi (yangi, ro'yxatdan o'tmagan qurilma va
+        binoga bog'lanmagan manzil) — `None`, ya'ni o'tkaziladi. Bu
+        bo'shliq emas: bunday mashinada imtihon boshqa darvozalarda
+        to'xtaydi (qurilma tasdig'i, mashina tekshiruvi, bron), kompyuterga
+        biriktirilgach esa keyingi so'rovning o'zida tekshiriladi;
+      * aks holda `user.region_id == mashina viloyati`, bo'lmasa
+        `other_region`.
+
+    Bino (`User.zone`) ATAYLAB tekshirilmaydi: operator hisobi viloyatga
+    bitta (throttle shunga qurilgan), maydon esa hech qachon ruxsat
+    ma'nosiga ega bo'lmagan — uni jimgina to'siqqa aylantirish imtihon
+    kuni ma'lumot uchun to'ldirilgan hisoblarni qulflardi.
+    """
+    if not user.is_region_scoped and not user.lacks_region:
+        return None
+    if user.lacks_region:
+        return {"reason": "no_region", "user_region": None, "machine_region": None}
+    region = machine_region(device, ip_address)
+    if region is None or region.pk == user.region_id:
+        return None
+    return {"reason": "other_region", "user_region": user.region, "machine_region": region}
+
+
+def operator_region_error(user, *, device, ip_address: str, where: str, log_soft: bool = False):
+    """
+    `operator_region_problem` + sozlama -> ko'tariladigan istisno yoki `None`.
+
+    Istisno QAYTARILADI (ko'tarilmaydi): login uni IP qarori bilan bitta
+    jurnal qatoriga qo'shadi, Ctrl+Q esa o'z javobini beradi. Rad etilgan
+    har urinish `client_access.log` ga yoziladi; `false` rejimida —
+    `log_soft` bo'lsa (login, Ctrl+Q) "O'TKAZILDI" bilan: joriy qilishdan
+    oldin kim boshqa viloyatda ishlayotganini shu qatorlar ko'rsatadi.
+    Har so'rovdagi tekshiruv (`log_soft=False`) yumshoq rejimda jim —
+    aks holda presence (45 s) jurnalni to'ldirardi.
+    """
+    from apps.common.exceptions import OperatorRegionMismatch, OperatorRegionNotAssigned
+
+    problem = operator_region_problem(user, device=device, ip_address=ip_address)
+    if problem is None:
+        return None
+    enforce = settings.PROCTORING["REQUIRE_OPERATOR_REGION_MATCH"]
+    user_region, region = problem["user_region"], problem["machine_region"]
+    if enforce or log_soft:
+        access_logger.warning(
+            "VILOYAT MOS EMAS | joy=%s xodim=%s xodim_viloyati=%s qurilma=%s "
+            "mashina_viloyati=%s manba_ip=%s | %s",
+            where,
+            user.username,
+            user_region.name if user_region is not None else "-",
+            device.device_id if device is not None else "-",
+            region.name if region is not None else "-",
+            ip_address,
+            "RAD" if enforce else "O'TKAZILDI (REQUIRE_OPERATOR_REGION_MATCH=false)",
+        )
+    if not enforce:
+        return None
+    if problem["reason"] == "no_region":
+        return OperatorRegionNotAssigned()
+    return OperatorRegionMismatch(
+        extra={
+            "user_region": user_region.name,
+            "machine_region": region.name,
+        }
+    )
+
+
+def require_operator_region(user, *, device, ip_address: str, where: str) -> None:
+    """`operator_region_error` ni ko'taradi (client view ruxsat sinfi uchun)."""
+    error = operator_region_error(user, device=device, ip_address=ip_address, where=where)
+    if error is not None:
+        raise error
 
 
 def resolve_zone_by_ip(ip_address: str):
@@ -930,6 +1053,102 @@ def _verify_by_mac(result: dict, computer: Computer, zone, reported: str) -> dic
         )
     )
     return result
+
+
+def usable_lan_ip(value) -> str:
+    """
+    Mashina aytgan manzil kompyuter yozuviga yaraydimi — kanonik satr yoki `""`.
+
+    Loopback, APIPA (169.254/16, DHCP javob bermagan adapter), link-local,
+    multicast va bo'sh manzil — mashinaning tarmoqdagi o'rni EMAS: ular
+    yozilsa panelda yolg'on qiymat va bino ichida soxta to'qnashuv bo'lardi.
+    """
+    import ipaddress
+
+    try:
+        address = ipaddress.ip_address(str(value or "").strip())
+    except ValueError:
+        return ""
+    if (address.is_loopback or address.is_link_local or address.is_multicast
+            or address.is_unspecified or address.is_reserved):
+        return ""
+    return str(address)
+
+
+def sync_computer_ip(computer: Computer, *, reported_ip: str, machine: dict) -> dict | None:
+    """
+    Kompyuter yozuvidagi IP'ni mashina handshake'da aytgan JORIY LAN IP'ga
+    keltiradi. Qaytadi: o'zgarish (audit uchun) yoki `None`.
+
+    NIMA UCHUN. Kompyuterlar ko'pincha IP'siz yuklanadi (Excel, panel) va
+    manzil DHCP'dan keladi; administrator uni qo'lda kirita olmaydi va
+    o'zgarganini bilmaydi. Mashina esa o'z manzilini biladi va har handshake'da
+    aytadi (`system_info.machine_identity` — MAC bilan BITTA adapterdan).
+
+    NIMA UCHUN BU "client yozuvga yozmaydi" qoidasini BUZMAYDI. Qoida
+    identifikatorlar haqida (`machine_uuid`, `mac_address` — ular bilan mashina
+    TANILADI). IP — tavsif: ruxsat qarorlarida ishlatilmaydi (`is_ip_allowed`
+    server ko'rgan manzil va `AllowedPublicIp` bo'yicha), `resolve_computer`
+    da faqat UUID ham MAC ham yo'q eski client uchun oxirgi zaxira. Shunga
+    qaramay faqat mashina tekshiruvidan TO'LIQ o'tganda yoziladi
+    (`status == ok`, juftlik bilan — `legacy_no_mac` emas): aks holda klonlangan
+    yoki ko'chirilgan client boshqa mashinaning manzilini shu yozuvga yozardi.
+
+    BINO ICHIDA TO'QNASHUV (`unique_computer_zone_ip`): DHCP manzilni boshqa
+    mashinaga bergan bo'lsa, eski egasining yozuvi eskirgan. Eski ega HOZIR
+    onlayn bo'lib o'sha manzilni aytayotgan bo'lsa (`PRESENCE_TTL` ichida,
+    oxirgi handshake'da shu IP) — bu haqiqiy to'qnashuv (ikki mashinada bir xil
+    statik IP yoki soxta qiymat): hech kim o'zgartirilmaydi, faqat log. Aks
+    holda eski egasidan olinadi (u qaytib kelganda o'z yangi manzilini oladi).
+
+    Administrator qo'lda kiritgan IP ham shu yo'l bilan almashadi — mashina
+    o'z joriy manzilining egasi; eski qiymat auditda qoladi.
+    """
+    if computer is None or machine.get("status") != MACHINE_OK or machine.get("legacy_no_mac"):
+        return None
+    ip = usable_lan_ip(reported_ip)
+    if not ip or computer.ip_address == ip:
+        return None
+
+    try:
+        with transaction.atomic():
+            current = Computer.objects.select_for_update().filter(pk=computer.pk).first()
+            if current is None or current.ip_address == ip:
+                return None
+            holder = (
+                Computer.objects.alive().select_for_update()
+                .filter(zone_id=current.zone_id, ip_address=ip)
+                .exclude(pk=current.pk)
+                .first()
+            )
+            if holder is not None:
+                fresh = timezone.now() - timedelta(seconds=PRESENCE_TTL)
+                if (
+                    DeviceToken.objects.filter(
+                        computer=holder, reported_lan_ip=ip, last_used_at__gte=fresh
+                    )
+                    .exclude(status=DeviceToken.Status.REVOKED)
+                    .exists()
+                ):
+                    logger.warning(
+                        "IP to'qnashuvi: %s ni ikki onlayn mashina aytyapti (%s va %s, "
+                        "bino %s) - yozuvlar o'zgartirilmadi",
+                        ip, current.label, holder.label, current.zone_id,
+                    )
+                    return None
+                Computer.objects.filter(pk=holder.pk).update(ip_address=None)
+            Computer.objects.filter(pk=current.pk).update(ip_address=ip)
+    except IntegrityError:
+        # Parallel handshake shu lahzada o'sha manzilni oldi — keyingisida tuzaladi.
+        logger.warning("IP yozilmadi (parallel o'zgarish): %s -> %s", computer.pk, ip)
+        return None
+
+    computer.ip_address = ip
+    return {
+        "old": current.ip_address or "",
+        "new": ip,
+        "taken_from": holder,
+    }
 
 
 def mark_online(

@@ -11,9 +11,11 @@ qo'shimcha ~800 buyruq/s bo'lardi; bu yerda — worker boshiga 0.2/s.
 
 Redis'da daqiqalik chelaklar (barcha API node'lari bitta yig'indida):
 
-* `sysmon:req:{daqiqa}` — umumiy: `n`, `us` (jami mikrosoniya), `c2..c5`
-  (status sinflari), `s429`, `s503`, `h0..h10` (javob vaqti
-  gistogrammasi). 26 soat turadi (24 soatlik grafik).
+* `sysmon:req:{daqiqa}` — umumiy: `n`, `c2..c5` (status sinflari),
+  `s429`, `s503`; javob vaqti — `ln` (vaqti hisobga olingan so'rovlar),
+  `us` (ularning jami mikrosoniyasi), `h0..h10` (gistogramma). Vaqt
+  maydonlariga `LATENCY_EXEMPT_ROUTES` kirmaydi. 26 soat turadi
+  (24 soatlik grafik).
 * `sysmon:reqr:{daqiqa}` — marshrut bo'yicha (`{marshrut}|n` va h.k.).
   2 soat turadi: marshrutlar ko'p, ular faqat oxirgi soat jadvaliga kerak.
 
@@ -46,6 +48,27 @@ FLUSH_INTERVAL_S = 5.0
 MAX_ROUTES_PER_MINUTE = 400
 OTHER_ROUTE = "(boshqa)"
 NOT_FOUND_ROUTE = "(topilmadi)"
+
+#: Javob vaqtini PAROL HASH'i belgilaydigan marshrutlar. Ular umumiy javob
+#: vaqtiga (p50/p95/p99, o'rtacha, gistogramma, SLO ogohlantirishi)
+#: KIRMAYDI; soni, so'rov/s va statusi kiradi, marshrutlar jadvalida esa
+#: vaqti bilan ko'rinadi.
+#:
+#: Hash ataylab sekin (PBKDF2, ~0.5–1 s — tanlab buzish narxi), ya'ni bu
+#: vaqt server sog'lig'ini emas, algoritm narxini o'lchaydi. Kam trafikda
+#: bir nechta login yoki Ctrl+Q 5 daqiqalik p95 ni 500 ms dan oshirib,
+#: yolg'on "sekin" ogohlantirishi berardi. Ko'p login CPU'ni yesa — buni
+#: CPU ogohlantirishi va boshqa marshrutlarning p95 i baribir ko'rsatadi.
+#:
+#: Faqat HAR DOIM hash qiladigan marshrutlar: tahrirlash (PATCH, parol
+#: ixtiyoriy) bu yerda emas. Nom — `route_label` shaklida.
+LATENCY_EXEMPT_ROUTES = frozenset({
+    "POST auth/login/",
+    "POST client/exit/verify/",  # xodim paroli, mos kelmasa viloyat paroli — 2+ hash
+    "POST users/",
+    "POST users/{pk}/set-password/",
+    "POST exit-passwords/",
+})
 
 TOTALS_TTL_S = 26 * 3600
 ROUTES_TTL_S = 2 * 3600
@@ -104,12 +127,15 @@ class _Aggregator:
         bucket = bisect.bisect_left(BUCKETS_MS, duration_ms)
         route_bucket = bisect.bisect_left(ROUTE_BUCKETS_MS, duration_ms)
         micros = int(duration_ms * 1000)
+        timed = route not in LATENCY_EXEMPT_ROUTES
         with self._lock:
             totals, routes = self._pending.setdefault(minute, (Counter(), Counter()))
             totals["n"] += 1
-            totals["us"] += micros
             totals[status_class] += 1
-            totals[f"h{bucket}"] += 1
+            if timed:
+                totals["ln"] += 1
+                totals["us"] += micros
+                totals[f"h{bucket}"] += 1
             if status in (429, 503):
                 totals[f"s{status}"] += 1
 
@@ -188,12 +214,16 @@ def _percentile(histogram: list[int], bounds: tuple[int, ...], fraction: float) 
 
 def summarize(totals: Counter, seconds: float) -> dict:
     count = int(totals.get("n", 0))
+    # Vaqti hisobga olingan so'rovlar (`LATENCY_EXEMPT_ROUTES` siz); `ln` siz
+    # yig'indida (testlar, eski chelak — `_read_totals`) hammasi.
+    timed = int(totals.get("ln", count))
     histogram = [int(totals.get(f"h{i}", 0)) for i in range(len(BUCKETS_MS) + 1)]
     server_errors = int(totals.get("c5", 0))
     return {
         "count": count,
+        "latency_count": timed,
         "rps": round(count / seconds, 2) if seconds > 0 else 0,
-        "avg_ms": round(totals.get("us", 0) / count / 1000, 1) if count else None,
+        "avg_ms": round(totals.get("us", 0) / timed / 1000, 1) if timed else None,
         "p50_ms": _percentile(histogram, BUCKETS_MS, 0.50),
         "p95_ms": _percentile(histogram, BUCKETS_MS, 0.95),
         "p99_ms": _percentile(histogram, BUCKETS_MS, 0.99),
@@ -236,11 +266,27 @@ def _read_hashes(keys: list[str]) -> list[dict]:
         return [{} for _ in keys]
 
 
+def _read_totals(buckets: list[int]) -> list[dict]:
+    """
+    Umumiy daqiqalik chelaklar.
+
+    `ln` qo'shilishidan OLDIN yozilgan chelakda (yangilanishdan keyin yana
+    26 soat turadi) vaqt maydonlari barcha so'rovlarniki — unda `ln = n`.
+    Aks holda eski va yangi chelaklar birlashgan oynada `us`/`ln` o'rtacha
+    vaqtni shishirib yuborardi.
+    """
+    rows = _read_hashes([totals_key(minute) for minute in buckets])
+    for row in rows:
+        if row and "ln" not in row:
+            row["ln"] = row.get("n", 0)
+    return rows
+
+
 def windows(spans=(1, 5, 60), *, now: float | None = None) -> dict:
     """Oxirgi 1/5/60 daqiqa umumiy ko'rsatkichlari — bitta pipeline."""
     longest = max(spans)
     buckets, _ = _window(longest, now)
-    rows = _read_hashes([totals_key(minute) for minute in buckets])
+    rows = _read_totals(buckets)
     result = {}
     for span in spans:
         span_buckets, seconds = _window(span, now)
@@ -298,7 +344,7 @@ def routes(minutes: int, *, now: float | None = None, limit: int = 60) -> dict:
 def series(minutes: int, step: int, *, now: float | None = None) -> list[dict]:
     """Grafik uchun: har `step` daqiqada rps, p95, xato foizi."""
     buckets, _ = _window(minutes, now)
-    rows = _read_hashes([totals_key(minute) for minute in buckets])
+    rows = _read_totals(buckets)
     points = []
     for start in range(0, len(buckets), step):
         chunk_minutes = buckets[start:start + step]

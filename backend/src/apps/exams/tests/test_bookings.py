@@ -67,6 +67,26 @@ class SeatServiceTests(TestCase):
         self.assertIsNone(previous)
         self.assertTrue(booking.is_booked)
 
+    def test_release_with_a_stale_copy_keeps_the_new_occupant(self):
+        """
+        Eski nusxa bilan bo'shatish joyga KEYIN kelgan talabgorni olib tashlamaydi.
+
+        Operator A talabgorni bo'shatmoqchi; shu orada joy bo'shab, B ga
+        berildi. Ilgari `release` eski obyektdagi `is_booked` ga qarab
+        qatorni ko'r-ko'rona tozalardi va B joysiz qolardi.
+        """
+        other_pinfl = "30000000000002"
+        booking, _ = bookings.assign(self.schedule, PINFL, computer=self.pc1)
+        stale = ComputerBooking.objects.get(pk=booking.pk)
+        bookings.release(ComputerBooking.objects.get(pk=booking.pk))
+        bookings.assign(self.schedule, other_pinfl, computer=self.pc1)
+
+        result = bookings.release(stale)
+
+        self.assertTrue(result.is_booked)
+        self.assertEqual(result.pinfl, other_pinfl)
+        self.assertEqual(ComputerBooking.objects.get(pk=booking.pk).pinfl, other_pinfl)
+
     def test_auto_assign_is_idempotent(self):
         """Tashqi tizim so'rovni takrorlasa ikkinchi joy band bo'lmaydi."""
         first, _ = bookings.assign(self.schedule, PINFL)

@@ -174,6 +174,55 @@ class IpNotAllowed(DomainError):
     default_code = "ip_not_allowed"
 
 
+class OperatorRegionMismatch(DomainError):
+    """
+    Xodim viloyati mashina viloyatiga mos emas (desktop client yuzasi).
+
+    Operator hisobi VILOYATGA bitta (bino ~500 mashina): uning paroli
+    boshqa viloyat mashinasida ishlasa, tarqalgan bitta parol butun
+    respublikani ochardi, ishi esa boshqa viloyat auditiga tushardi.
+    Qoida — `devices.services.operator_region_problem`; `details` da
+    ikkala viloyat nomi (operator administratorga aniq aytadi).
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = (
+        "Bu hisob boshqa viloyatga tegishli. Shu viloyat operatorining "
+        "hisobi bilan kiring."
+    )
+    default_code = "region_mismatch"
+
+
+class OperatorRegionNotAssigned(DomainError):
+    """
+    Viloyat darajasidagi rol, lekin hisobga viloyat biriktirilmagan.
+
+    Panelda bu `common.permissions.HasRegionAssignment` (kod bir xil),
+    client'da — `devices.services.operator_region_problem`: qaysi
+    mashinalarda ishlashi noma'lum hisob hech qayerda ishlamaydi.
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = "Hisobingizga viloyat biriktirilmagan — administratorga murojaat qiling"
+    default_code = "region_not_assigned"
+
+
+class ExitRegionMismatch(DomainError):
+    """
+    Ctrl+Q: xodimning o'z paroli to'g'ri, lekin mashina boshqa viloyatda.
+
+    Login'dagi `region_mismatch` dan ALOHIDA kod: bu yerda operatorga
+    boshqa harakat kerak — o'z hisobi emas, shu viloyatning chiqish paroli.
+    """
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_detail = (
+        "Hisobingiz boshqa viloyatga tegishli. Bu kompyuterdan chiqish uchun "
+        "shu viloyatning chiqish parolini kiriting."
+    )
+    default_code = "exit_region_mismatch"
+
+
 class ExternalPlatformError(DomainError):
     status_code = status.HTTP_502_BAD_GATEWAY
     default_detail = "Tashqi test platformasi javob bermayapti"

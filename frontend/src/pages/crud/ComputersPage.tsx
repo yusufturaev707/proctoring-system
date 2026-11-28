@@ -264,7 +264,9 @@ export default function ComputersPage() {
         {
           name: 'ip_address', label: 'IP manzil',
           pattern: 'ipv4', colSpan: 6, section: 'Identifikator',
-          helperText: 'Ixtiyoriy (DHCP tarmog‘ida o‘zgaradi). Berilsa — bino ichida unikal',
+          // Server o'zi yuritadi: handshake'da mashina aytgan joriy manzil
+          // (`devices.services.sync_computer_ip`, juftlik mos bo'lsa).
+          helperText: 'Ixtiyoriy: mashina client’ga kirganda joriy manzilini o‘zi yozadi (DHCP o‘zgarsa ham). Bino ichida unikal',
         },
         {
           name: 'cameras', label: 'Biriktirilgan kameralar', type: 'multiselect',

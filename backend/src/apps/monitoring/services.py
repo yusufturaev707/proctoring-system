@@ -388,6 +388,9 @@ def problems(snapshot: dict) -> list[dict]:  # noqa: C901 — qoidalar ro'yxati,
         add(level("http_5xx_pct", window.get("error_pct")), "requests", "http_5xx",
             f"Server xatolari (5xx): {window.get('error_pct')}% (5 daqiqa)",
             "«So'rovlar» jadvalidan qaysi marshrut xato berayotganini toping; journalctl -u proctoring-api.")
+    # p95 faqat vaqti hisobga olingan so'rovlardan (parol hash'i marshrutlari
+    # kirmaydi — `request_metrics.LATENCY_EXEMPT_ROUTES`), chegara ham shular soni.
+    if window.get("latency_count", window.get("count", 0)) >= 50:
         add(level("http_p95_ms", window.get("p95_ms")), "requests", "http_slow",
             f"Javob vaqti p95 = {window.get('p95_ms')} ms (5 daqiqa)",
             "SLO < 500 ms. CPU, PostgreSQL va eng sekin marshrutlarni tekshiring.")

@@ -61,6 +61,38 @@ def sessions_for_monitoring(*, region_id=None, zone_id=None, exam_id=None, exam_
     return queryset.order_by("-risk_score", "-last_heartbeat_at")
 
 
+def live_events(*, zone_ids: list[int], since: datetime, min_severity: int,
+                region_id=None, limit: int = 200):
+    """
+    Jonli kuzatuv WebSocket'i uzilgan oraliqdagi hodisalar (panel to'ldiradi).
+
+    Hodisalar SESSIYA orqali olinadi (`idx_event_session_time`), `occurred_at`
+    sharti partitsiyalarni qisqartiradi. Sessiya `exam_date` bo'yicha (kecha
+    ham — yarim tundan o'tgan imtihon) va HOLATDAN qat'i nazar: uzilish
+    paytida yakunlangan sessiyaning hodisasi ham ko'rinishi kerak. Hudud
+    filtri SESSIYA binosidan — so'rovdagi `zone` chegarani kengaytira olmaydi.
+    """
+    # Oynadan OLDIN yakunlanganlar tushadi (kechagi va ertalabki smenalar):
+    # server qayta ishga tushganda yuzlab panel bir vaqtda to'ldiradi va
+    # har sessiya — bitta indeks qidiruvi.
+    sessions = ExamSession.objects.filter(
+        Q(finished_at__isnull=True) | Q(finished_at__gte=since),
+        zone_id__in=zone_ids,
+        exam_date__gte=timezone.localdate(since) - timedelta(days=1),
+    )
+    if region_id:
+        sessions = sessions.filter(zone__region_id=region_id)
+    return (
+        ProctoringEvent.objects.filter(
+            session_id__in=sessions.values("pk"),
+            occurred_at__gte=since,
+            severity__gte=min_severity,
+        )
+        .order_by("-occurred_at", "-id")
+        .values("id", "session_id", "type", "severity", "occurred_at", "payload")[:limit]
+    )
+
+
 def session_events(session_id: int, *, min_severity: int | None = None, types=None):
     queryset = ProctoringEvent.objects.filter(session_id=session_id)
     if min_severity is not None:

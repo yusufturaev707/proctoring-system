@@ -32,6 +32,12 @@ oqimlari, Celery davriy vazifalari va HTTP so'rovlar (p50/p95/p99, 5xx,
 marshrutlar). Muammolar yuqoridagi SLO chegaralari bilan
 (`apps/monitoring/thresholds.py`) — sabab va "nima qilish kerak" bilan.
 
+* **Umumiy javob vaqtiga (p50/p95/p99, SLO ogohlantirishi) parol hash'i
+  marshrutlari KIRMAYDI** — login, `client/exit/verify/`, parol o'rnatish
+  (`request_metrics.LATENCY_EXEMPT_ROUTES`). Hash ataylab sekin (~0.5–1 s)
+  va kam trafikda bir nechta login p95 ni yolg'on ko'tarardi. Soni va
+  statusi hisobda, vaqti — «Marshrutlar» jadvalida.
+
 * Tarix (24 soat, 30 s) — `monitoring.sample_system` (beat + maintenance).
 * nginx ko'rsatkichlari — `SYSTEM_MONITOR_NGINX_STATUS_URL=https://127.0.0.1/nginx_status`
   (asosiy HTTPS blokidagi `location = /nginx_status`; loopback'da

@@ -39,6 +39,7 @@ class _KeyCache:
 
     _aes_key: bytes | None = None
     _hmac_key: bytes | None = None
+    _opaque_key: bytes | None = None
 
     @classmethod
     def aes(cls) -> bytes:
@@ -53,9 +54,17 @@ class _KeyCache:
         return cls._hmac_key
 
     @classmethod
+    def opaque(cls) -> bytes:
+        # Alohida tuz: token hash'i bilan bir kalit bo'lmasin (domen ajratish).
+        if cls._opaque_key is None:
+            cls._opaque_key = _derive_key(settings.TOKEN_HASH_KEY, b"proctoring.opaque.v1")
+        return cls._opaque_key
+
+    @classmethod
     def reset(cls) -> None:
         cls._aes_key = None
         cls._hmac_key = None
+        cls._opaque_key = None
 
 
 # --------------------------------------------------------------------------
@@ -73,8 +82,15 @@ def opaque_key(value: str) -> str:
     JSHSHIR DB'da ochiq yotadi, lekin uni Redis kalitining O'ZIGA yozish
     keraksiz: kalitlar `KEYS`/`SCAN` bilan ro'yxatlanadi va monitoring
     vositalarida ko'rinadi.
+
+    KALITLI HMAC (`TOKEN_HASH_KEY` dan, alohida tuz bilan), oddiy SHA-256
+    EMAS: JSHSHIR — 14 raqam, ya'ni ~10^14 variant, va kalitsiz hash'ni
+    Redis nusxasidan (`dump.rdb`, `SCAN` natijasi) GPU bilan orqaga
+    hisoblab, kim imtihonda ekanini tiklash mumkin edi.
     """
-    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:32]
+    return hmac.new(
+        _KeyCache.opaque(), str(value).encode("utf-8"), hashlib.sha256
+    ).hexdigest()[:32]
 
 
 def mask_pinfl(pinfl: str) -> str:

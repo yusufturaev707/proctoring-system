@@ -50,6 +50,15 @@ from apps.proctoring.services import session as session_service
 from apps.proctoring.services.audit import record_audit
 from apps.proctoring.services.realtime import send_client_command
 
+#: `sessions/live-events/`: qancha orqaga to'ldiriladi (soniya). Fondagi
+#: tab'da brauzer taymerlarni sekinlashtiradi va uzilish shu tartibda
+#: cho'ziladi; undan eski hodisalar sessiya tafsilotida.
+LIVE_EVENTS_BACKFILL_MAX_S = 1800
+#: Bitta to'ldirishdagi hodisalar — panel lentasi sig'imi (`maxEvents`).
+LIVE_EVENTS_LIMIT = 200
+#: Binolar soni — WebSocket obunasi bilan bir xil (`consumers._MAX_ZONES`).
+LIVE_EVENTS_MAX_ZONES = 50
+
 logger = logging.getLogger(__name__)
 
 
@@ -130,14 +139,100 @@ class ExamSessionViewSet(PermissionRequiredMixin, viewsets.ReadOnlyModelViewSet)
 
         hot_states = session_state.get_states([item.pk for item in sessions])
 
+        # Ball PASAYISH bilan (`risk.current_for_session`). Ilgari
+        # `max(DB, Redis'dagi xom qiymat)` olinardi — xom qiymat pasaymaydi,
+        # ya'ni proktor pasayishni umuman ko'rmasdi. Sozlama imtihon
+        # bo'yicha bir marta o'qiladi.
+        from apps.proctoring.services import risk as risk_service
+
+        risk_configs: dict[int, dict] = {}
+        live_risk: dict[int, int] = {}
+        for item in sessions:
+            state = hot_states.get(item.pk) or {}
+            if not state:
+                continue
+            config = risk_configs.get(item.exam_id)
+            if config is None:
+                config = risk_configs[item.exam_id] = risk_service.config_for_exam(item.exam)
+            live_risk[item.pk] = risk_service.current_for_session(
+                item, state, fallback=item.risk_score, config=config
+            )
+
         data = SessionListSerializer(sessions, many=True, context={"request": request}).data
         for row in data:
             state = hot_states.get(row["id"], {})
             if state:
-                row["risk_score"] = max(row["risk_score"], int(state.get("risk", 0) or 0))
+                row["risk_score"] = live_risk.get(row["id"], row["risk_score"])
                 row["event_count"] = int(state.get("events", row["event_count"]) or 0)
                 row["face_fail_count"] = int(state.get("face_fails", row["face_fail_count"]) or 0)
         return Response({"count": len(data), "results": data})
+
+    @extend_schema(responses={200: None})
+    @action(detail=False, methods=["get"], url_path="live-events")
+    def live_events(self, request):
+        """
+        WebSocket uzilgan oraliqdagi hodisalar — jonli lentani to'ldirish.
+
+        Kanal uzilsa (tarmoq, server qayta ishga tushishi, fondagi tab)
+        shu oraliqdagi hodisalar lentaga va qurilma butunligi banneriga
+        umuman tushmasdi: channel layer xabarni saqlamaydi, jadval esa
+        faqat holat va ballni yangilaydi. Panel qayta obuna bo'lgach shu
+        yerdan oladi (`useLiveMonitor`).
+
+        Shakl WebSocket'dagi `event` bilan BIR XIL (`detail` — o'sha oq
+        ro'yxat), chegara ham bir xil (`MONITOR_MIN_SEVERITY`). Oyna
+        `LIVE_EVENTS_BACKFILL_MAX_S` bilan cheklangan; undan eskisi
+        sessiya tafsilotida.
+
+        Parametrlar: `zones=1,2,3` (ko'pi bilan 50 — WebSocket obunasi
+        bilan bir xil), `since` (ISO vaqt, server soati).
+        """
+        from datetime import timedelta
+
+        from django.conf import settings
+        from django.utils.dateparse import parse_datetime
+        from rest_framework.exceptions import ValidationError
+
+        from apps.proctoring.services.ingest import broadcast_detail
+
+        zone_ids = []
+        for raw in request.query_params.getlist("zones"):
+            for part in str(raw).split(","):
+                part = part.strip()
+                if part.isdigit() and int(part) not in zone_ids:
+                    zone_ids.append(int(part))
+        zone_ids = zone_ids[:LIVE_EVENTS_MAX_ZONES]
+
+        since = parse_datetime(request.query_params.get("since") or "")
+        if since is None:
+            raise ValidationError({"since": "ISO 8601 vaqt kerak"})
+        if timezone.is_naive(since):
+            since = timezone.make_aware(since)
+        now = timezone.now()
+        since = min(max(since, now - timedelta(seconds=LIVE_EVENTS_BACKFILL_MAX_S)), now)
+
+        if not zone_ids:
+            return Response({"count": 0, "results": [], "server_time": now})
+
+        rows = selectors.live_events(
+            zone_ids=zone_ids,
+            since=since,
+            min_severity=settings.PROCTORING["MONITOR_MIN_SEVERITY"],
+            region_id=scope_region_id(request.user),
+            limit=LIVE_EVENTS_LIMIT,
+        )
+        results = [
+            {
+                "id": row["id"],
+                "session_id": row["session_id"],
+                "event_type": row["type"],
+                "severity": row["severity"],
+                "occurred_at": row["occurred_at"],
+                "detail": broadcast_detail(row["payload"]),
+            }
+            for row in rows
+        ]
+        return Response({"count": len(results), "results": results, "server_time": now})
 
     @extend_schema(responses=SessionHistorySerializer(many=True))
     @action(detail=True, methods=["get"])
@@ -352,9 +447,14 @@ class TechnicalProblemViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.M
         )
 
         session = problem.session
-        if data["resume_session"] and session.status == ExamSession.Status.TECHNICAL_PROBLEM:
+        # SHARTLI o'tish (`WHERE status = 'technical_problem'`): `session`
+        # muammo bilan birga yuklangan va shu orada chetlashtirilgan bo'lishi
+        # mumkin — `save()` `terminated` ni `in_progress` ga qaytarardi.
+        resumed = data["resume_session"] and ExamSession.objects.filter(
+            pk=session.pk, status=ExamSession.Status.TECHNICAL_PROBLEM
+        ).update(status=ExamSession.Status.IN_PROGRESS, updated_at=timezone.now())
+        if resumed:
             session.status = ExamSession.Status.IN_PROGRESS
-            session.save(update_fields=["status", "updated_at"])
             send_client_command(
                 session_id=session.pk,
                 command="resume",

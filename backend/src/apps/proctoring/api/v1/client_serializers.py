@@ -285,6 +285,13 @@ class HeartbeatSerializer(serializers.Serializer):
     # bera oladi. Qiymat `face_checks` kalitiga YOZILADI (oshirilmaydi):
     # egasi bitta bo'lgani uchun poyga ham, ikki marta sanash ham yo'q.
     face_checks = serializers.IntegerField(min_value=0, required=False)
+    #: Client BAJARGAN proktor buyruqlari (`services/commands.py`). Bu maydon
+    #: Redis hash'iga TUSHMAYDI — `HeartbeatView` uni ajratib oladi.
+    ack_commands = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        max_length=100,
+    )
 
 
 class PresignRequestSerializer(serializers.Serializer):

@@ -22,6 +22,8 @@ tomonda, "ball nima bilan tugaydi" server tomonda.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import logging
 from datetime import datetime, timedelta
 
@@ -41,6 +43,7 @@ from apps.common.exceptions import (
     SessionAlreadyActive,
     SessionNotFound,
 )
+from apps.common.redis_client import LOCK_ACQUIRED
 from apps.common.utils.crypto import (
     encrypt,
     generate_token,
@@ -54,6 +57,7 @@ from apps.proctoring.models import (
     ProctoringEvent,
 )
 from apps.controls import offers as offer_services
+from apps.proctoring.services import risk as risk_service
 from apps.proctoring.services import state as session_state
 from apps.proctoring.services import liveness as liveness_service
 
@@ -415,7 +419,48 @@ def _require_pending_device(pending: dict | None, device) -> dict:
 # --------------------------------------------------------------------------
 # 2-qadam: kirishdagi yuz tekshiruvi -> sessiya yaratish
 # --------------------------------------------------------------------------
-@transaction.atomic
+#: Shu chaqiruvda YANGI olingan talabgor qulflari (`_create_session` yozadi).
+_NEW_CANDIDATE_LOCKS: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "new_candidate_locks", default=None
+)
+
+
+def _atomic_releasing_candidate_lock(func):
+    """
+    `transaction.atomic` + yiqilsa YANGI olingan talabgor qulfini qaytarish.
+
+    Qulf Redis'da va tranzaksiya bilan birga QAYTMAYDI: ilgari sessiya
+    qatori yozilgach biror qadam yiqilsa (kadr qatori, oldingi sessiyani
+    almashtirish, commit), DB toza qolar, qulf esa token muddati (soatlab)
+    turardi — talabgor boshqa kompyuterda `SessionAlreadyActive` olardi.
+
+    Faqat shu chaqiruvda olingan qulf qaytariladi: avvaldan shu qurilmada
+    bo'lgani (`LOCK_RENEWED`) hali ochiq oldingi sessiyaniki — tranzaksiya
+    qaytgani uchun u almashtirilmagan va qulfsiz qolmasligi kerak.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        acquired: list[tuple] = []
+        token = _NEW_CANDIDATE_LOCKS.set(acquired)
+        try:
+            with transaction.atomic():
+                return func(*args, **kwargs)
+        except Exception:
+            for pinfl, exam_id, owner in acquired:
+                try:
+                    session_state.unlock_candidate(pinfl, exam_id, owner)
+                except RedisError as exc:
+                    # TTL baribir so'ndiradi; asl xato muhimroq.
+                    logger.warning("Talabgor qulfi qaytarilmadi: %s", exc)
+            raise
+        finally:
+            _NEW_CANDIDATE_LOCKS.reset(token)
+
+    return wrapper
+
+
+@_atomic_releasing_candidate_lock
 def verify_initial_face(
     *,
     challenge: str,
@@ -856,8 +901,13 @@ def _create_session(
 
     # "Bitta talabgor = bitta faol sessiya" — atomik Redis qulfi.
     owner = f"dev:{getattr(device, 'pk', 'na')}"
-    if not session_state.lock_candidate(pinfl, exam.pk, owner):
+    lock = session_state.lock_candidate(pinfl, exam.pk, owner)
+    if lock is None:
         raise SessionAlreadyActive()
+    acquired = _NEW_CANDIDATE_LOCKS.get()
+    if lock == LOCK_ACQUIRED and acquired is not None:
+        # Keyingi qadam yiqilsa qaytariladi (`_atomic_releasing_candidate_lock`).
+        acquired.append((pinfl, exam.pk, owner))
 
     # Urinish raqami KUN ichida hisoblanadi — boshqa sanadagi imtihon
     # yangi sessiya sifatida 1-urinishdan boshlanadi.
@@ -1078,9 +1128,23 @@ def issue_exam_access(session: ExamSession, *, ip_address: str = "") -> dict:
         )
 
     if session.status == ExamSession.Status.READY:
-        session.status = ExamSession.Status.IN_PROGRESS
-        session.started_at = timezone.now()
-        session.save(update_fields=["status", "started_at", "updated_at"])
+        # SHARTLI o'tish (`WHERE status = 'ready'`), eski nusxani `save()`
+        # EMAS: `session` autentifikatsiyada olingan va shu orada proktor
+        # chetlashtirgan bo'lishi mumkin. `save()` `terminated` ni
+        # `in_progress` ga qaytarardi, tokenning DB yo'li
+        # (`SessionTokenAuthentication._from_database`) esa uni yana qabul
+        # qilib, chetlashtirilgan talabgor imtihonni davom ettirardi.
+        now = timezone.now()
+        started = ExamSession.objects.filter(
+            pk=session.pk, status=ExamSession.Status.READY
+        ).update(status=ExamSession.Status.IN_PROGRESS, started_at=now, updated_at=now)
+        if started:
+            session.status = ExamSession.Status.IN_PROGRESS
+            session.started_at = session.updated_at = now
+        else:
+            session.refresh_from_db(fields=["status", "started_at", "updated_at"])
+            if session.status in ExamSession.TERMINAL_STATUSES:
+                raise SessionNotFound("Sessiya yakunlangan")
 
     logger.info(
         "WebView ochildi: session=%s ip=%s", session.public_id, ip_address or "-"
@@ -1243,6 +1307,13 @@ def verify_periodic_face(
         face_images.discard(image_path)
         raise
 
+    # Ball FAQAT hodisa orqali (`push_event` -> `risk.apply`: og'irlik,
+    # cooldown, pasayish, tarkib) va IMTIHON siyosati bilan. Ilgari xato
+    # tekshiruvda yana `bump_risk(8)` turardi: ball ikki marta qo'shilar,
+    # `risk_at` yangilanmagani uchun esa pasaygan ball ustida izsiz
+    # yutilib ketardi va tarkibga (`risk_breakdown`) tushmasdi.
+    risk_config = risk_service.resolve_config(config.get("proctoring"))
+
     fail_count = 0
     if passed_since_last:
         # Oradagi muvaffaqiyatli tekshiruvlar zanjirni UZADI. Bitta
@@ -1252,7 +1323,6 @@ def verify_periodic_face(
 
     if not passed:
         fail_count = session_state.increment(session.pk, "face_fails")
-        session_state.bump_risk(session.pk, 8)
 
         event_type = (
             ProctoringEvent.Type.MULTIPLE_FACES
@@ -1279,6 +1349,7 @@ def verify_periodic_face(
                 "faces": faces_detected,
                 "face_log_id": log_row.pk,
             },
+            risk_config=risk_config,
         )
     else:
         session_state.reset_counter(session.pk, "face_fails")
@@ -1298,6 +1369,7 @@ def verify_periodic_face(
             threshold=threshold,
             occurred_at=occurred_at,
             log_id=log_row.pk,
+            risk_config=risk_config,
         )
 
     return {
@@ -1314,7 +1386,8 @@ def verify_periodic_face(
 
 
 def _notify_face_limit(
-    *, session, fail_count, max_fail, score, threshold, occurred_at, log_id
+    *, session, fail_count, max_fail, score, threshold, occurred_at, log_id,
+    risk_config=None,
 ) -> None:
     """
     Ketma-ket muvaffaqiyatsizliklar chegarasi — PANELGA xabar.
@@ -1346,6 +1419,7 @@ def _notify_face_limit(
             "threshold": threshold,
             "face_log_id": log_id,
         },
+        risk_config=risk_config,
     )
     logger.warning(
         "FaceID chegarasiga yetildi: session=%s %s/%s (ball %s, talab %s) — "
@@ -1378,6 +1452,30 @@ def _complete_proctoring(session: ExamSession, *, reason: str) -> None:
         logger.exception("Kuzatuv holatini yakunlab bo'lmadi: %s", session.public_id)
 
 
+def _lock_open(session: ExamSession) -> bool:
+    """
+    Yakunlovchi yo'l uchun qatorni QULFLAYDI va uni bazadan qayta o'qiydi.
+
+    `True` — sessiya hali ochiq; qator tranzaksiya oxirigacha qulflangan va
+    `session` ning maydonlari qulf ostidagi qiymatlar. `False` — u allaqachon
+    yakunlangan (obyekt yangilangan, chaqiruvchi uni o'zgarishsiz qaytaradi).
+
+    Nima uchun: `session` ko'pincha so'rov boshida (autentifikatsiyada)
+    olingan nusxa. Ilgari holat shu ESKI nusxadan tekshirilardi va
+    `save(update_fields=["status", ...])` qatorni ko'r-ko'rona bosardi.
+    Natijada talabgor «Yakunlash» ni bosgan lahzada proktor chetlashtirsa,
+    keyin yetib kelgan yakun `terminated` ni `finished` ga qaytarardi
+    (`terminated_by` qolib) — huquqiy dalil buzilardi. Yakunlangan sessiya
+    `close_stale_sessions` da `expired` ga ham aylanardi.
+
+    `meta` ham shu qulf ostidagi qiymat: bir vaqtda yozilgan tasdiq yoki
+    joy izi eski nusxa bilan bosilmaydi. Chaqiruvchi `transaction.atomic`
+    ichida bo'lishi SHART (`select_for_update`).
+    """
+    session.refresh_from_db(from_queryset=ExamSession.objects.select_for_update())
+    return session.status not in ExamSession.TERMINAL_STATUSES
+
+
 @transaction.atomic
 def finish_session(
     session: ExamSession, *, reason: str = "", completed: bool = False
@@ -1395,7 +1493,7 @@ def finish_session(
     bekor bo'ladi. Natija `meta.seat_release` ga yoziladi: bayonnomada
     "joy qachon bo'shatildi" degan savolga javob.
     """
-    if session.status in ExamSession.TERMINAL_STATUSES:
+    if session.status in ExamSession.TERMINAL_STATUSES or not _lock_open(session):
         return session
 
     _flush_counters(session)
@@ -1457,7 +1555,7 @@ def terminate_session(
     chetlashtirish uning YAGONA yo'li. Client'dagi "shaxs rad etildi"
     (`reject_identity`) uni bermaydi — u administrator qarori emas.
     """
-    if session.status in ExamSession.TERMINAL_STATUSES:
+    if session.status in ExamSession.TERMINAL_STATUSES or not _lock_open(session):
         return session
 
     _flush_counters(session)
@@ -1489,8 +1587,18 @@ def terminate_session(
     return session
 
 
+@transaction.atomic
 def expire_session(session: ExamSession) -> ExamSession:
-    """Heartbeat kelmay qolgan sessiya (client o'lgan yoki tarmoq uzilgan)."""
+    """
+    Heartbeat kelmay qolgan sessiya (client o'lgan yoki tarmoq uzilgan).
+
+    `close_stale_sessions` nomzodlarni oldinroq tanlaydi va Redis'ni
+    tekshiradi; shu orada client qaytib yakunlagan bo'lishi mumkin —
+    yakunlangan sessiya `expired` ga aylanmasligi uchun qulf ostida.
+    """
+    if session.status in ExamSession.TERMINAL_STATUSES or not _lock_open(session):
+        return session
+
     _flush_counters(session)
     session.status = ExamSession.Status.EXPIRED
     session.finished_at = timezone.now()
@@ -1530,7 +1638,12 @@ def _flush_counters(session: ExamSession) -> None:
     session.screenshot_count = int(hot.get("shots", session.screenshot_count) or 0)
     session.face_fail_count = int(hot.get("face_fails", session.face_fail_count) or 0)
     session.face_check_count = int(hot.get("face_checks", session.face_check_count) or 0)
-    session.risk_score = min(100, int(hot.get("risk", session.risk_score) or 0))
+    # PASAYISH BILAN (`risk.current_for_session`): Redis'dagi `risk` xom
+    # qiymat va uni yozish bayonnomaga imtihon davomida ko'rsatilganidan
+    # yuqori ball qoldirardi (`flush_session_state` pasaygan ballni yozadi).
+    session.risk_score = risk_service.current_for_session(
+        session, hot, fallback=session.risk_score
+    )
 
 
 def _release(session: ExamSession) -> None:

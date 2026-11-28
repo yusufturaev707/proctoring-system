@@ -1,44 +1,33 @@
 """
 Kamera tekshiruvi: client O'LCHAYDI, server BAHOLAYDI.
 
-MAS'ULIYAT BO'LINISHINING SABABI. Client kadrni ko'radi va faqat u
-o'lchay oladi: FPS, rezolyutsiya, kechikish, kadrdagi yuz, yorug'lik.
-Lekin "bu yetarlimi?" degan savol o'lchov emas, QAROR — va u siyosatga
-bog'liq (`ProctoringPolicy.min_fps` va h.k.). Qarorni client'ga
-qoldirish ikki narsani buzardi:
+TEKSHIRUV FAQAT BITTA SAVOLGA JAVOB BERADI — "kamera ishlaydimi?"
+(foydalanuvchi qarori). Ishlaydi = qurilma topildi, ochildi va undan
+TIRIK kadr keldi (client'da o'lik/qora oqim kadr hisoblanmaydi —
+`proctoring/camera/liveness.py`). Sifat (FPS, rezolyutsiya, kechikish)
+va tasvir (yuz, yorug'lik, burchak) TEKSHIRILMAYDI: ular kun boshida
+operatorni ikkilanishga majbur qilardi, haqiqiy shaxs tekshiruvi esa
+baribir FaceID sahifasida.
 
-  * client'ga ishonib bo'lmaydi. O'zgartirilgan nusxa "hammasi
-    joyida" deb aytardi va server buni tekshira olmasdi;
-  * qoida ikki joyda yashardi — siyosatda va client kodida. Ular
-    albatta ajralib ketardi va farq faqat imtihon kuni ko'rinardi.
+MAS'ULIYAT BO'LINISHI saqlanadi: client "kadr keldi / kelmadi" deb
+o'lchaydi, "imtihon boshlansinmi" degan QARORNI server chiqaradi.
+Client'ning o'z xulosasiga ishonish o'zgartirilgan nusxaga eshikni
+ochib qo'yardi.
 
-Shuning uchun bu yerga XOM O'LCHOVLAR keladi va barcha chegaralar shu
-yerda qo'llanadi. Client faqat natijani ko'rsatadi.
+QOIDALAR (har rol — `primary`, `secondary` — alohida):
 
-Bu naqsh loyihada allaqachon bor: IP tekshiruvi ham client aytgan
-manzilga emas, server ko'rgan manzilga tayanadi.
+  * kamera yo'q — siyosat uni talab qilsa (`primary_required`,
+    `secondary_required`) TO'SIQ, aks holda tekshirilmaydi;
+  * kamera bor, lekin ishlamadi (ochilmadi yoki kadr kelmadi) — DOIM
+    to'siq, kamera majburiy bo'lmasa ham: imtihonda ishlatiladigan
+    kamera ishlamasa kuzatuv yarim bo'ladi;
+  * virtual kamera (`allow_virtual` siz) — DOIM to'siq. Bu sifat emas,
+    xavfsizlik qoidasi: oldindan yozilgan videoni jonli oqim sifatida
+    ko'rsatishning eng oson yo'li.
 
-TEKSHIRUVLAR RO'YXATI (texnik topshiriqdagi 14 ta):
-
-     1. Kamera mavjudmi            -> `available`
-     2. Kamera ochildimi           -> `accessible`
-     3. Oqim yaroqlimi             -> `stream`
-     4. FPS yetarlimi              -> `fps`
-     5. Rezolyutsiya yetarlimi     -> `resolution`
-     6. Kadr kechikishi            -> `latency`
-     7. Yuz aniqlandimi            -> `face` (faqat birlamchi)
-     8. Yuz yetarli ko'rinadimi    -> `face_size` (faqat birlamchi)
-     9. Yorug'lik maqbulmi         -> `lighting` (faqat birlamchi)
-    10. Kamera burchagi maqbulmi   -> `angle` (faqat birlamchi)
-    11. IP kamera javob beradimi   -> `accessible` (manba `ip`)
-    12. Veb-kamera ochiladimi      -> `accessible` (manba `local`)
-    13. Birlamchi kamera yaroqlimi -> `primary_ready` (yakuniy)
-    14. Ikkilamchi kamera yaroqli  -> `secondary_ready` (yakuniy)
-
-11 va 12 ALOHIDA tekshiruv emas: ikkalasi ham "kamera ochildimi"
-degan bitta savol va farq faqat sababda (`detail` da manba ko'rsatiladi).
-Ularni ajratish ro'yxatni uzaytirardi, lekin operatorga hech narsa
-qo'shmasdi.
+Client'ning o'zi bundan qat'iyroq: zaxiradagi (rolsiz) kamera ham
+ishlamasa «Davom etish» o'chiq. Zaxira serverga kelmaydi — u imtihonda
+ishlatilmaydi.
 """
 
 from __future__ import annotations
@@ -62,7 +51,7 @@ FAILED = "failed"
 #: Yakuniy holat og'irlik tartibida — eng yomoni yutadi.
 _SEVERITY = {READY: 0, WARNING: 1, FAILED: 2}
 
-ROLE_LABEL = {"primary": "Birlamchi (yuz)", "secondary": "Ikkilamchi (stol/xona)"}
+ROLE_LABEL = {"primary": "Yuz kamerasi", "secondary": "Stol/xona kamerasi"}
 
 
 def _limits() -> dict:
@@ -74,20 +63,14 @@ def _limits() -> dict:
 # --------------------------------------------------------------------------
 def evaluate(*, cameras: list, policy: dict, previous: dict | None = None) -> dict:
     """
-    Xom o'lchovlardan tekshiruv natijasini yig'adi.
+    Client o'lchovlaridan tekshiruv natijasini yig'adi.
 
     `cameras` — client yuborgan o'lchovlar ro'yxati.
     `policy` — `config["proctoring"]` bloki.
-    `previous` — shu qurilmaning oldingi suratchasi (Redis'dan).
-
-    HAR KAMERA ALOHIDA TEKSHIRILADI. Operator odatda avval yuz
-    kamerasini tekshiradi (tavsiya etilgani ham shu: aynan u
-    shaxsni aniqlaydi), ikkinchisini esa siyosat talab qilsagina.
-    Shuning uchun bu yerga BITTA rol ham kelishi mumkin va o'shanda
-    ikkinchisining oldingi natijasi `previous` dan olinadi —
-    aks holda har tekshiruv ikkinchi kamerani "tekshirilmagan"
-    holatiga qaytarardi va operator ularni har safar birga
-    tekshirishga majbur bo'lardi.
+    `previous` — shu qurilmaning oldingi suratchasi (Redis'dan). Hozirgi
+    client kameralarni doim BIRGA tekshiradi; `previous` eski client
+    uchun qoldi — u kameralarni alohida tekshirib, `measured=False`
+    yuborardi (`_merge_measurements`).
 
     Qaytadi: `{status, can_start, checks, blockers, cameras, measurements}`.
     """
@@ -102,14 +85,12 @@ def evaluate(*, cameras: list, policy: dict, previous: dict | None = None) -> di
                 role == "primary",
             )
         )
-        expected = role == "primary" or int(camera_policy.get("count") or 1) > 1
         checks.extend(
             _check_camera(
                 role=role,
                 measured=by_role.get(role),
-                camera_policy=camera_policy,
                 required=required,
-                expected=expected,
+                allow_virtual=bool(camera_policy.get("allow_virtual", False)),
             )
         )
 
@@ -128,18 +109,15 @@ def evaluate(*, cameras: list, policy: dict, previous: dict | None = None) -> di
             role: _camera_summary(role, by_role.get(role), checks)
             for role in ("primary", "secondary")
         },
-        # XOM O'LCHOVLAR SAQLANADI: keyingi tekshiruv faqat bitta
-        # kamerani qamrasa, qolganining natijasi shu yerdan olinadi.
-        # Ular dalil sifatida ham qoladi (`ExamSession.camera_check`):
-        # "nega bu mashinada ikkinchi kamerasiz boshlandi?" degan
-        # savolga faqat o'lchovlarning o'zi javob beradi.
+        # O'LCHOVLAR SAQLANADI — dalil (`ExamSession.camera_check`):
+        # "qaysi kamera bilan boshlandi?" degan savolga ular javob beradi.
         "measurements": by_role,
     }
 
 
 def _merge_measurements(cameras: list, previous: dict | None) -> dict:
     """
-    Yangi o'lchovlarni oldingilari ustiga qo'yadi.
+    Yangi o'lchovlarni oldingilari ustiga qo'yadi (eski client uchun).
 
     UCH QOIDA:
 
@@ -149,10 +127,8 @@ def _merge_measurements(cameras: list, previous: dict | None) -> dict:
         tashlanadi. Aks holda ikkinchi kamerani qayta-qayta
         tekshirish orqali birinchisining eskirgan natijasini cheksiz
         "yangi" holda ushlab turish mumkin bo'lardi;
-      * QURILMA ALMASHGAN bo'lsa ham tashlanadi. Operator rollarni
-        almashtirishi mumkin va o'shanda "birlamchi" roli boshqa
-        jismoniy kameraga tegishli bo'ladi — eski o'lchovni unga
-        yopishtirib qo'yish soxta "tekshirildi" degani bo'lardi.
+      * QURILMA ALMASHGAN bo'lsa ham tashlanadi — eski o'lchovni boshqa
+        jismoniy kameraga yopishtirish soxta "tekshirildi" degani.
     """
     now = timezone.now()
     stale_before = now - timedelta(seconds=int(_limits()["SNAPSHOT_TTL"]))
@@ -202,12 +178,18 @@ def _is_reusable(earlier: dict | None, current: dict, stale_before) -> bool:
         return earlier.get("local_index") == current.get("local_index")
     return (earlier.get("label") or "") == (current.get("label") or "")
 
-def _check_camera(*, role, measured, camera_policy, required, expected) -> list:
-    """Bitta rol uchun barcha tekshiruvlar."""
+
+def _check_camera(*, role, measured, required, allow_virtual) -> list:
+    """
+    Bitta rol: topildimi -> ishladimi -> virtualmi.
+
+    Har kamera uchun BITTA asosiy qator (`{rol}_available` yoki
+    `{rol}_works`) — operator ro'yxatda bir kameraga bitta javob ko'radi.
+    """
     label = ROLE_LABEL.get(role, role)
     checks: list[dict] = []
 
-    def add(code, title, status, detail="", blocking=None):
+    def add(code, title, status, detail="", *, blocking):
         checks.append(
             {
                 "code": "{}_{}".format(role, code),
@@ -215,242 +197,65 @@ def _check_camera(*, role, measured, camera_policy, required, expected) -> list:
                 "title": "{} — {}".format(label, title),
                 "status": status,
                 "detail": detail,
-                # To'siq FAQAT siyosat shu kamerani TALAB qilganda.
-                # Ikkilamchi kamera yo'qligi odatiy hol va u imtihonni
-                # to'xtatmasligi kerak.
-                "blocking": required if blocking is None else blocking,
+                "blocking": blocking,
             }
         )
 
-    # --- 1. Mavjudmi ---
+    # --- Topildimi ---
     if measured is None or not measured.get("available"):
-        if not expected:
-            # Siyosat bu kamerani kutmaydi — tekshiruv ham qilinmaydi.
+        if not required:
+            # Siyosat bu kamerani talab qilmaydi — yo'qligi nosozlik emas.
             return []
         add(
             "available",
             "kamera topilmadi",
             FAILED,
-            (measured or {}).get("error") or "Qurilma aniqlanmadi yoki biriktirilmagan",
+            (measured or {}).get("error")
+            or "Kamerani ulang yoki administratordan IP kamera biriktirishni so'rang",
+            blocking=True,
         )
-        add("ready", "yaroqli emas", FAILED, "Kamera topilmagani sababli")
         return checks
 
-    add("available", "kamera topildi", READY, measured.get("label", ""))
+    camera_name = measured.get("label") or "Nomsiz kamera"
 
-    # --- Bu safar TEKSHIRILDIMI ---
-    #
-    # "Kamera topilmadi" va "kamera bor, lekin tekshirilmagan" —
-    # BOSHQA-BOSHQA holatlar: birinchisini operator kabel bilan hal
-    # qiladi, ikkinchisini tugmani bosib. Kameralar alohida
-    # tekshirilgani uchun ikkinchi holat endi odatiy va uni "topilmadi"
-    # deb ko'rsatish operatorni mavjud bo'lmagan nosozlikni qidirishga
-    # majbur qilardi.
+    # --- Bu safar tekshirildimi (faqat eski client) ---
     if not measured.get("measured", True):
         add(
             "checked",
-            "hali tekshirilmadi",
-            FAILED if required else WARNING,
-            "Shu kamera uchun «Tekshirish» tugmasini bosing",
-        )
-        add(
-            "ready",
             "tekshirilmagan",
             FAILED if required else WARNING,
-            "",
+            "«Tekshirish» tugmasini bosing",
             blocking=required,
         )
         return checks
 
-    source = measured.get("source") or "local"
-    source_label = "IP kamera" if source == "ip" else "veb-kamera"
-
-    # --- 2/11/12. Ochildimi (manba turi `detail` da) ---
-    if not measured.get("opened"):
-        add(
-            "accessible",
-            "ochilmadi",
-            FAILED,
-            measured.get("error") or "{} javob bermadi".format(source_label),
-        )
-        add("ready", "yaroqli emas", FAILED, "Oqim ochilmagani sababli")
-        return checks
-    add("accessible", "ochildi", READY, source_label)
-
-    # --- 3. Oqim yaroqlimi ---
-    frames = int(measured.get("frames") or 0)
-    if frames <= 0:
-        add("stream", "kadr kelmadi", FAILED, "Oqim ochildi, lekin kadr olinmadi")
-        add("ready", "yaroqli emas", FAILED, "Kadr kelmagani sababli")
-        return checks
-    add("stream", "oqim yaroqli", READY, "{} kadr o'lchandi".format(frames))
-
-    # --- 4. FPS ---
-    fps = float(measured.get("fps") or 0.0)
-    min_fps = int(camera_policy.get("min_fps") or 0)
-    if min_fps and fps < min_fps:
-        add(
-            "fps",
-            "FPS past",
-            FAILED,
-            "o'lchandi {:.1f}, talab {} — kuzatuv uzuq-yuluq bo'ladi".format(fps, min_fps),
-        )
-    else:
-        add("fps", "FPS yetarli", READY, "{:.1f}".format(fps))
-
-    # --- 5. Rezolyutsiya ---
-    width = int(measured.get("width") or 0)
-    height = int(measured.get("height") or 0)
-    min_width = int(camera_policy.get("min_width") or 0)
-    min_height = int(camera_policy.get("min_height") or 0)
-    if width < min_width or height < min_height:
-        add(
-            "resolution",
-            "rezolyutsiya past",
-            FAILED,
-            "{}x{}, talab {}x{}".format(width, height, min_width, min_height),
-        )
-    else:
-        add("resolution", "rezolyutsiya yetarli", READY, "{}x{}".format(width, height))
-
-    # --- Virtual qurilma ---
+    # --- Ishladimi: ochildi VA tirik kadr keldi ---
     #
-    # Bu YAGONA tekshiruv, u kamera majburiy bo'lmasa ham TO'SIQ:
-    # qolganlari sifat masalasi, bu esa xavfsizlik qoidasi. Virtual
-    # kamera — oldindan yozilgan videoni jonli oqim sifatida
-    # ko'rsatishning eng oson yo'li.
-    if measured.get("is_virtual") and not camera_policy.get("allow_virtual", False):
+    # To'siq kamera majburiy bo'lmasa ham: u imtihonda ishlatiladi
+    # (rol berilgan) va ishlamasa kuzatuv jimgina yarim bo'lardi.
+    if not measured.get("opened") or int(measured.get("frames") or 0) <= 0:
         add(
-            "virtual",
-            "virtual qurilma",
+            "works",
+            "ishlamadi",
             FAILED,
-            "«{}» virtual kamera va bu imtihonda taqiqlangan".format(
-                measured.get("label") or "?"
+            "{}: {}".format(
+                camera_name,
+                measured.get("error") or "kameradan tasvir kelmadi",
             ),
             blocking=True,
         )
-
-    # --- 6. Kechikish ---
-    latency = int(measured.get("latency_ms") or 0)
-    max_latency = int(_limits()["MAX_FRAME_LATENCY_MS"])
-    if latency > max_latency:
-        # OGOHLANTIRISH: yuqori kechikish kuzatuvni buzmaydi, faqat
-        # hodisa vaqtini siljitadi. Uni to'siqqa aylantirish sekin
-        # mashinalarda imtihonni umuman boshlatmasdi.
-        add(
-            "latency",
-            "kadr kechikmoqda",
-            WARNING,
-            "{} ms (chegara {} ms)".format(latency, max_latency),
-            blocking=False,
-        )
-    else:
-        add("latency", "kechikish maqbul", READY, "{} ms".format(latency))
-
-    if role == "primary":
-        checks.extend(_check_face(measured, required))
-
-    # --- 13/14. Yakuniy xulosa ---
-    worst = _worst(checks)
-    add(
-        "ready",
-        {READY: "yaroqli", WARNING: "yaroqli (ogohlantirish bilan)", FAILED: "yaroqli emas"}[worst],
-        worst,
-        "",
-        blocking=required and worst == FAILED,
-    )
-    return checks
-
-
-def _check_face(measured: dict, required: bool) -> list:
-    """
-    Yuzga oid tekshiruvlar — FAQAT birlamchi kamerada.
-
-    Ikkilamchi kamera stolga qaragan va unda yuz BO'LMASLIGI normal
-    holat. Uni ham tekshirish har bir to'g'ri o'rnatilgan tizimda
-    soxta xato berardi.
-    """
-    limits = _limits()
-    checks: list[dict] = []
-
-    def add(code, title, status, detail="", blocking=False):
-        checks.append(
-            {
-                "code": "primary_{}".format(code),
-                "role": "primary",
-                "title": "{} — {}".format(ROLE_LABEL["primary"], title),
-                "status": status,
-                "detail": detail,
-                "blocking": blocking,
-            }
-        )
-
-    faces = measured.get("faces")
-    if faces is None:
-        # Client yuz tekshiruvini o'tkazmagan (model yuklanmagan yoki
-        # modul o'chirilgan). "Aniqlanmadi" va "yuz yo'q" BOSHQA
-        # holatlar va ularni aralashtirish soxta xato berardi.
-        add("face", "yuz tekshirilmadi", WARNING, "Model hali tayyor emas")
         return checks
+    add("works", "ishlayapti", READY, camera_name, blocking=False)
 
-    faces = int(faces)
-    if faces == 0:
-        # TO'SIQ EMAS: tekshiruv paytida talabgor hali kelmagan
-        # bo'lishi mumkin — operator kamerani kun boshida sozlaydi.
-        # Haqiqiy shaxs tekshiruvi FaceID sahifasida va u alohida
-        # to'siq.
-        add("face", "yuz topilmadi", WARNING, "Kadrda odam yo'q")
-        return checks
-    if faces > 1:
-        add("face", "kadrda bir nechta odam", WARNING, "{} ta yuz".format(faces))
-    else:
-        add("face", "yuz aniqlandi", READY)
-
-    # --- 8. Yuz yetarli ko'rinadimi ---
-    face_width = int(measured.get("face_width_px") or 0)
-    min_face = int(limits["MIN_FACE_WIDTH_PX"])
-    if face_width and face_width < min_face:
+    # --- Virtual qurilma — xavfsizlik qoidasi, sifat emas ---
+    if measured.get("is_virtual") and not allow_virtual:
         add(
-            "face_size",
-            "yuz juda uzoqda",
-            WARNING,
-            "{} px (kamida {} px) — kamerani yaqinlashtiring".format(face_width, min_face),
+            "virtual",
+            "virtual kamera",
+            FAILED,
+            "«{}» virtual kamera va bu imtihonda taqiqlangan".format(camera_name),
+            blocking=True,
         )
-    elif face_width:
-        add("face_size", "yuz yetarli ko'rinadi", READY, "{} px".format(face_width))
-
-    # --- 9. Yorug'lik ---
-    brightness = measured.get("brightness")
-    if brightness is not None:
-        brightness = int(brightness)
-        low, high = int(limits["MIN_BRIGHTNESS"]), int(limits["MAX_BRIGHTNESS"])
-        if brightness < low:
-            add("lighting", "yorug'lik yetishmaydi", WARNING, "{}/255".format(brightness))
-        elif brightness > high:
-            add("lighting", "yorug'lik ortiqcha", WARNING, "{}/255".format(brightness))
-        else:
-            add("lighting", "yorug'lik maqbul", READY, "{}/255".format(brightness))
-
-    # --- 10. Kamera burchagi ---
-    #
-    # Burchak TO'G'RIDAN-TO'G'RI o'lchanmaydi (buning uchun bosh
-    # holatini baholash kerak, u esa AI pipeline'ning ishi). Bu
-    # yerda uning O'RNIGA yuzning kadrdagi joylashuvi ishlatiladi:
-    # kamera noto'g'ri qaratilgan bo'lsa, yuz markazdan uzoqda yoki
-    # chekkada turadi.
-    offset = measured.get("face_offset")
-    if offset is not None:
-        offset = float(offset)
-        limit = float(limits["MAX_FACE_OFFSET"])
-        if offset > limit:
-            add(
-                "angle",
-                "kamera burchagi noto'g'ri",
-                WARNING,
-                "yuz markazdan {:.0f}% chetda — kamerani to'g'rilang".format(offset * 100),
-            )
-        else:
-            add("angle", "kamera burchagi maqbul", READY)
     return checks
 
 
@@ -464,11 +269,8 @@ def _camera_summary(role: str, measured, checks: list) -> dict:
     """
     Bitta kameraning qisqacha holati.
 
-    `checked` endi "shu kamera O'LCHANDIMI" degan savolga javob
-    beradi (ilgari "shu rol baholandimi" edi). Farq kameralar alohida
-    tekshirila boshlagach paydo bo'ldi: rol baholanadi, lekin
-    o'lchovi bo'lmasligi mumkin — va aynan shu farqni operator
-    ekranda ko'rishi kerak.
+    `checked` — shu kamera O'LCHANDIMI (eski client'da rol baholanib,
+    o'lchovi bo'lmasligi mumkin edi).
     """
     role_checks = [item for item in checks if item["role"] == role]
     return {

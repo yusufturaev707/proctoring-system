@@ -27,7 +27,7 @@ from apps.proctoring.tests.test_camera_api import CameraApiTestCase
 
 
 def measurement(role="primary", **overrides) -> dict:
-    """Sog'lom kamera o'lchovlari."""
+    """Ishlaydigan kamera o'lchovi: ochildi va kadr keldi."""
     base = {
         "role": role,
         "source": "local",
@@ -36,13 +36,7 @@ def measurement(role="primary", **overrides) -> dict:
         "opened": True,
         "is_virtual": False,
         "frames": 30,
-        "fps": 25.0,
-        "width": 1280,
-        "height": 720,
-        "latency_ms": 60,
     }
-    if role == "primary":
-        base.update({"faces": 1, "face_width_px": 180, "brightness": 120, "face_offset": 0.1})
     base.update(overrides)
     return base
 
@@ -62,6 +56,8 @@ def policy(**camera) -> dict:
 
 
 class CameraCheckEvaluationTests(TestCase):
+    """Tekshiruv FAQAT "kamera ishlaydimi" — sifat va tasvir baholanmaydi."""
+
     def codes(self, result, status=None) -> set:
         return {
             item["code"]
@@ -69,28 +65,46 @@ class CameraCheckEvaluationTests(TestCase):
             if status is None or item["status"] == status
         }
 
-    def test_healthy_camera_can_start(self):
+    def test_working_camera_can_start(self):
         result = camera_check.evaluate(cameras=[measurement()], policy=policy())
         self.assertEqual(result["status"], camera_check.READY)
         self.assertTrue(result["can_start"])
-        self.assertIn("primary_ready", self.codes(result, camera_check.READY))
+        self.assertEqual(self.codes(result), {"primary_works"})
+
+    def test_quality_is_not_evaluated(self):
+        """
+        Past FPS, kichik rezolyutsiya, yuzsiz qorong'i kadr — kamera
+        ISHLAYAPTI va bu yetarli (eski client shu maydonlarni yuboradi).
+        """
+        result = camera_check.evaluate(
+            cameras=[measurement(
+                fps=2.0, width=160, height=120, latency_ms=2000,
+                faces=0, brightness=3, face_offset=0.9,
+            )],
+            policy=policy(min_fps=25, min_width=1920, min_height=1080),
+        )
+        self.assertTrue(result["can_start"])
+        self.assertEqual(result["status"], camera_check.READY)
 
     def test_missing_required_camera_blocks(self):
         result = camera_check.evaluate(cameras=[], policy=policy())
         self.assertFalse(result["can_start"])
-        self.assertIn("primary_available", result["blockers"])
+        self.assertEqual(result["blockers"], ["primary_available"])
 
-    def test_missing_optional_camera_is_not_evaluated(self):
-        """
-        Siyosat bitta kamera kutsa, ikkinchisi umuman TEKSHIRILMAYDI.
+    def test_missing_camera_allowed_when_policy_does_not_require_it(self):
+        """Kamerasiz imtihon (mashq testi) — panelda «Birlamchi majburiy» o'chiq."""
+        result = camera_check.evaluate(cameras=[], policy=policy(primary_required=False))
+        self.assertTrue(result["can_start"])
+        self.assertEqual(result["checks"], [])
 
-        Uni "yo'q" deb belgilash har bir to'g'ri o'rnatilgan bitta
-        kamerali mashinada soxta ogohlantirish berardi.
-        """
-        result = camera_check.evaluate(cameras=[measurement()], policy=policy())
+    def test_missing_optional_secondary_is_not_evaluated(self):
+        result = camera_check.evaluate(
+            cameras=[measurement()], policy=policy(count=2, secondary_required=False)
+        )
         self.assertEqual(
             [item for item in result["checks"] if item["role"] == "secondary"], []
         )
+        self.assertTrue(result["can_start"])
 
     def test_required_secondary_blocks_when_absent(self):
         result = camera_check.evaluate(
@@ -100,31 +114,35 @@ class CameraCheckEvaluationTests(TestCase):
         self.assertFalse(result["can_start"])
         self.assertIn("secondary_available", result["blockers"])
 
-    def test_low_fps_blocks_required_camera(self):
+    def test_camera_that_did_not_open_blocks(self):
         result = camera_check.evaluate(
-            cameras=[measurement(fps=6.0)], policy=policy(min_fps=12)
+            cameras=[measurement(opened=False, frames=0, error="Kamera band")],
+            policy=policy(),
         )
         self.assertFalse(result["can_start"])
-        self.assertIn("primary_fps", result["blockers"])
+        self.assertEqual(result["blockers"], ["primary_works"])
+        detail = result["checks"][0]["detail"]
+        self.assertIn("Kamera band", detail)
 
-    def test_low_fps_on_optional_camera_is_warning_only(self):
+    def test_stream_without_frames_blocks(self):
+        result = camera_check.evaluate(cameras=[measurement(frames=0)], policy=policy())
+        self.assertFalse(result["can_start"])
+        self.assertIn("primary_works", result["blockers"])
+
+    def test_broken_optional_camera_still_blocks(self):
         """
-        Bir xil nosozlik MAJBURIY va IXTIYORIY kamerada boshqacha
-        og'irlikka ega — qaror siyosatniki, o'lchovniki emas.
+        Ishlatiladigan (rolli) kamera ishlamasa — majburiy bo'lmasa ham
+        to'siq: aks holda kuzatuv jimgina yarim bo'lardi.
         """
         result = camera_check.evaluate(
-            cameras=[measurement(), measurement(role="secondary", fps=4.0)],
+            cameras=[measurement(), measurement("secondary", opened=False, frames=0)],
             policy=policy(count=2, secondary_required=False),
         )
-        self.assertTrue(result["can_start"])
-        self.assertIn("secondary_fps", self.codes(result, camera_check.FAILED))
+        self.assertFalse(result["can_start"])
+        self.assertEqual(result["blockers"], ["secondary_works"])
 
     def test_virtual_camera_blocks_even_when_not_required(self):
-        """
-        Virtual qurilma — YAGONA tekshiruv, u kamera majburiy
-        bo'lmasa ham to'siq: qolganlari sifat masalasi, bu esa
-        xavfsizlik qoidasi.
-        """
+        """Virtual qurilma — sifat emas, xavfsizlik qoidasi."""
         result = camera_check.evaluate(
             cameras=[measurement(), measurement(role="secondary", is_virtual=True)],
             policy=policy(count=2, secondary_required=False),
@@ -137,55 +155,6 @@ class CameraCheckEvaluationTests(TestCase):
             cameras=[measurement(is_virtual=True)], policy=policy(allow_virtual=True)
         )
         self.assertTrue(result["can_start"])
-
-    def test_no_face_is_warning_not_blocker(self):
-        """
-        Tekshiruv paytida talabgor hali kelmagan bo'lishi mumkin —
-        operator kamerani kun boshida sozlaydi.
-        """
-        result = camera_check.evaluate(
-            cameras=[measurement(faces=0)], policy=policy()
-        )
-        self.assertTrue(result["can_start"])
-        self.assertEqual(result["status"], camera_check.WARNING)
-
-    def test_unmeasured_face_differs_from_no_face(self):
-        result = camera_check.evaluate(
-            cameras=[measurement(faces=None)], policy=policy()
-        )
-        detail = next(
-            item for item in result["checks"] if item["code"] == "primary_face"
-        )["detail"]
-        self.assertIn("Model", detail)
-
-    def test_high_latency_is_warning(self):
-        result = camera_check.evaluate(
-            cameras=[measurement(latency_ms=900)], policy=policy()
-        )
-        self.assertTrue(result["can_start"])
-        self.assertIn("primary_latency", self.codes(result, camera_check.WARNING))
-
-    def test_dark_frame_is_warning(self):
-        result = camera_check.evaluate(
-            cameras=[measurement(brightness=10)], policy=policy()
-        )
-        self.assertTrue(result["can_start"])
-        self.assertIn("primary_lighting", self.codes(result, camera_check.WARNING))
-
-    def test_face_checks_are_skipped_on_secondary(self):
-        """Stol kamerasida yuz bo'lmasligi NORMAL holat."""
-        result = camera_check.evaluate(
-            cameras=[measurement(), measurement(role="secondary")],
-            policy=policy(count=2),
-        )
-        self.assertNotIn("secondary_face", self.codes(result))
-
-    def test_stream_without_frames_blocks(self):
-        result = camera_check.evaluate(
-            cameras=[measurement(frames=0)], policy=policy()
-        )
-        self.assertFalse(result["can_start"])
-        self.assertIn("primary_stream", result["blockers"])
 
 
 class CameraCheckMergeTests(TestCase):
@@ -253,7 +222,7 @@ class CameraCheckMergeTests(TestCase):
         )
         self.assertTrue(second["cameras"]["secondary"]["checked"])
         self.assertNotIn("secondary_checked", self.codes(second))
-        self.assertIn("secondary_ready", self.codes(second, camera_check.READY))
+        self.assertIn("secondary_works", self.codes(second, camera_check.READY))
 
     def test_previous_measurement_is_dropped_when_device_changed(self):
         """
@@ -390,7 +359,7 @@ class CameraCheckApiTests(CameraApiTestCase):
         payload = self.request("post", self.url, {"cameras": [measurement()]}).json()["data"]
         self.assertTrue(payload["can_start"])
         self.assertEqual(payload["status"], camera_check.READY)
-        self.assertIn("primary_ready", [item["code"] for item in payload["checks"]])
+        self.assertIn("primary_works", [item["code"] for item in payload["checks"]])
 
     def test_exam_policy_is_used_when_given(self):
         setting = factories.make_setting()

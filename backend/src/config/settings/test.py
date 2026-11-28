@@ -62,6 +62,10 @@ PROCTORING["ALLOW_PRIVATE_SOURCE_IP"] = False  # noqa: F405
 # Production standarti: mashina mos kelmasa handshake to'sadi va JSHSHIR
 # tekshiruvi rad etadi (`session.require_machine_match`).
 PROCTORING["REQUIRE_MACHINE_MATCH"] = True  # noqa: F405
+# Production standarti: operator faqat o'z viloyati mashinasida ishlaydi
+# (`devices.services.operator_region_problem`); `false` rejimi testda
+# `override_settings` bilan sinaladi.
+PROCTORING["REQUIRE_OPERATOR_REGION_MATCH"] = True  # noqa: F405
 # Dashboard keshi testlar orasida locmem'da qolib, keyingi testga eski
 # sonlarni berardi. Keshning o'zi `test_dashboard.py` da yoqib sinaladi.
 PROCTORING["DASHBOARD_CACHE_SECONDS"] = 0  # noqa: F405

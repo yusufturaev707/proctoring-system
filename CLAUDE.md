@@ -9,6 +9,38 @@ qilinyapti"ni emas, **"nima uchun aynan shunday"**ni tushuntiradi — deyarli
 har bir arxitektura qarori mavjud fayllarda izohda asoslangan. Bu faylda
 qoida va qisqa sabab turadi; to'liq tarix — kod izohlarida va git'da.
 
+**Client UI matnlari — AMALDAGI lotin alifbosida, alifbodagi belgilar bilan**
+(foydalanuvchi qarori; loyiha alifbosi ö/ğ/ş/ç dan QAYTARILGAN — qaytarmang):
+oʻ/gʻ belgisi — `ʻ` (U+02BB), tutuq — `ʼ` (U+02BC: `maʼlumot`), sh/ch — ikki
+harf (JSHSHIR). Ekran matnida ASCII `'` va ö/ğ/ş/ç YO'Q. Faqat EKRANGA
+chiqadigan satrlar; izoh, docstring va log — ASCII apostrof bilan (`o'`).
+O'zgarmaydi: tugma nomlari (`alt+shift`), kodlar, QSS, inglizcha so'zlar
+(`don't`), `embedding'i` va dastur nomlari. Ekran matni serverga ham ketsa
+(tahdid `label`/`evidence`) — shu shaklda ketadi, panel uni o'qiydi.
+Qamrov va istisnolar — `client/tools/uz_alphabet.py` (`check` / `apply`);
+`tests/test_ui_alphabet.py` ASCII apostrofli yoki ö/ğ/ş/ç li yangi ekran
+matnini ushlaydi. Qamrovdagi faylda ekranga chiqmaydigan satr — qatoriga
+`# uz-alphabet: skip`. `version.COMPANY_NAME` ASCII (`.exe` va o'rnatuvchi
+metama'lumoti, `.iss` faqat ASCII), ekranda — `COMPANY_DISPLAY_NAME`.
+
+**Server va platforma matni CLIENT'DA ekran shakliga keltiriladi**
+(`client/core/uz_alphabet.py:to_display`, qoidalar o'sha yerda — `tools/` ham
+shundan oladi), serverda EMAS: o'sha xabarlar panelga ham boradi (panel matni
+ASCII apostrof bilan), platforma esa tashqi tizim. Kiritishdagi barcha
+apostrof shakllari (`'`, `` ` ``, `‘`, `’`) bitta natijaga keladi; so'z
+oxiridagi `ng'` — qo'shtirnoq, `gʻ` emas. Qabul nuqtalari: `api_client` (`error.message`), `AppState`
+(`machine.message`, `platform.message`), `policy._from_server_check` va
+`measure.verdict` (kamera tekshiruvi `title`/`detail`), `realtime` (proktor
+ogohlantirishi va chetlashtirish sababi — panelda qo'lda yoziladi, talabgor
+o'qiydi). Yangi qabul nuqtasi (server matni ekranga) — `to_display` dan
+o'tkazing. Inglizcha matn (DRF standarti, `LANGUAGE_CODE = "en-us"`),
+kod bo'laklari (MAC, IP, URL, `INV-SCH01`, `%s`) va `EXCLUDE_WORDS` o'zgarmaydi.
+Client server MATNI bilan solishtirmaydi (qaror `code` bo'yicha) — shu
+qoidani saqlang; client'ning o'z ekran matni bilan ham solishtirmang
+(`label.text() == "..."` — belgi farqi jimgina buzadi). O'GIRILMAYDI:
+ma'lumot (F.I.Sh., bino, imtihon nomi) va oferta matni (administrator yozgan
+huquqiy matn).
+
 ## Buyruqlar
 
 Backend buyruqlari `backend/` dan (`manage.py` `src/` ni `sys.path` ga o'zi
@@ -258,12 +290,13 @@ Arxiv konteksti BUYRUQ paytida olinadi (`local_archive.context()`).
 | `POST /api/capture_screen` | 202 darhol; 400 yaroqsiz tana; 409 `no_active_exam`; 429 >20/s |
 | `POST /api/finished_session` | 202 darhol (takrorida `already: true`); 400 `invalid_pinfl`; 403 `origin_required`; 409 `no_active_exam` / `candidate_mismatch` |
 
-* **`finished_session` = «Yakunlash» tugmasi** (`ExamWebViewPage.
-  _on_platform_finished` → `finish(completed=True)`): dalil, hodisalar,
-  yozuv, `session/finish/`, joy bo'shaydi, JSHSHIR sahifasi. Tasdiq
-  so'ralmaydi; ochiq sahifa dialogi (`_run_dialog`) va proktor
-  ogohlantirishi yopiladi. Signal sessiyaga BIR MARTA (`request_finish`
-  qulf ostida; tugma bosilgan bo'lsa ham — `begin_finish`). Tana ixtiyoriy
+* **`finished_session` — sessiyani yakunlashning client'dagi YAGONA yo'li**
+  (`ExamWebViewPage._on_platform_finished` → `finish(completed=True)`):
+  dalil, hodisalar, yozuv, `session/finish/`, joy bo'shaydi, JSHSHIR
+  sahifasi. Tasdiq so'ralmaydi; ochiq sahifa dialogi (`_run_dialog`) va
+  proktor ogohlantirishi yopiladi. Signal sessiyaga BIR MARTA
+  (`request_finish` qulf ostida; «Sahifani yopish» yoki chiqish
+  boshlangan bo'lsa ham — `begin_finish`). Tana ixtiyoriy
   `{"imie": "<jshshir>"}` (yoki `pinfl`) — joriy talabgor bilan
   solishtiriladi. `Origin` MAJBURIY (`*` dev'dan tashqari) — qaytarib
   bo'lmaydigan amal. Oxirgi kadr kerak bo'lsa platforma `capture_screen`
@@ -392,8 +425,14 @@ aniqlanmaydi va solishtirilmaydi; keyin oval xira uzuq chiziq bo'lib qoladi.
   qotardi (o'lchangan, GPU: 30 → 24 kadr/s, 93 ms gacha uzilish; CPU'da
   100–300 ms). O'chirish/yoqishdan oldingi kadr natijasi tashlanadi
   (`_detect_gen`).
-* Oval o'lchami (`_GUIDE_HEIGHT` 72%, nisbat 0.76, markaz 47%) ichidagi
-  yuz `MIN_FACE_WIDTH_PX` dan katta bo'lishini kafolatlaydi.
+* Oval o'lchami (`_GUIDE_HEIGHT` 80%, nisbat 0.76, markaz 49%) ichidagi
+  yuz `MIN_FACE_WIDTH_PX` dan katta bo'lishini kafolatlaydi; liveness
+  filtri ovalga emas, KADRGA qaraydi (`SKIP_OUTSIDE`). 80% da sanoq raqami
+  oval PASTKI chizig'ida (badge), ko'rsatma pill'i oval ustida — tashqariga
+  ko'chirmang, kadrdan chiqadi. Effektlar (`camera_view.py`) kadr bilan
+  chiziladi, alohida taymer yo'q: oval tashqarisi xiralashadi, rang silliq
+  almashadi (`_COLOR_FADE_MS`), yuz kutilayotganda uzuq chiziq aylanadi,
+  bosh burishda yon yoylar pulsi + tashqariga yuguruvchi chevronlar.
 
 **Yuz atrofida ramka YO'Q — holatni oval rangi aytadi** (yashil mos, qizil
 mos emas/bir nechta odam, sariq yaqinroq keling, xira — yuz yo'q yoki
@@ -561,37 +600,33 @@ bino, manzil, kredensial) va **qaysi kamera qaysi kompyuterniki**
 `client/camera/stream/` dan) yoki lokal veb-kamera (OS indeksi; `Camera`
 qatori YARATILMAYDI).
 
-**Taxmin qoidasi** (`proctoring/camera/roles.py`): avval lokal veb-kameralar
-(yuzga qaraydi), keyin IP kameralar (xonani ko'radi); faqat IP bo'lsa u
-yuz rolini oladi. Virtual qurilma (OBS, ManyCam) oxiriga — taqiq esa
+**Taxmin qoidasi** (`proctoring/camera/roles.py:_fallback`): avval lokal
+veb-kameralar (yuzga qaraydi), keyin IP kameralar (xonani ko'radi); faqat
+IP bo'lsa u yuz rolini oladi. **Virtual qurilma (OBS, ManyCam) haqiqiy
+kamera bor bo'lsa ROL OLMAYDI** (zaxira) — faqat oxiriga surish yetmasdi:
+veb-kamera + OBS bo'lsa virtual «obyekt aniqlash» ni olib, server uni
+taqiqlab imtihonni to'sardi. Faqat virtual qolsa yuz rolini oladi; taqiq
 siyosatda (`allow_virtual_camera`), server majburlaydi.
 
-Taxmin operatordan yashirilmaydi va tuzatiladi
-(`ui/widgets/camera_panel.py:RoleSegmentedControl`):
+**Vazifani operator TANLAMAYDI** (foydalanuvchi qarori: kamera sahifasida
+faqat «Tekshirish»): taqsimot shu qoidadan, ro'yxatda har kamera yonida
+yoziladi. Ilgari kadr ustida segment tanlovi bor edi (`RoleSegmentedControl`,
+`roles.assign`/`apply_choices`) — olib tashlangan; ikki veb-kamerali
+mashinada indeks tartibi hal qiladi.
 
-* faqat kamida ikkita ishlaydigan kamerada;
-* tanlov QURILMAGA bog'lanadi (`ResolvedCamera.key`) — "Yangilash" dan
-  keyin ham saqlanadi (`roles.apply_choices`);
-* kartalar QURILMA tartibida chiziladi (`camera_panel._by_device`), rol
-  tartibida emas;
-* rol almashtirilganda oqim va tekshiruv natijasi BEKOR qilinadi.
+**Hamma qurilma ro'yxatda qoladi, ikkitadan ortig'i ZAXIRA** (`role == ""`):
 
-**Hamma qurilma ro'yxatda qoladi, ikkitadan ortig'i ZAXIRA** (`role == ""`,
-«Ishlatilmaydi»):
+| | Rolli | Zaxira | Zaxiradagi virtual |
+|---|---|---|---|
+| Tekshiruv sahifasida | ha | ha | ha («Ishlatilmaydi») |
+| "Ishlaydimi" tekshiruvi (ochiladi) | ha | ha | YO'Q |
+| Ishlamasa «Davom etish» o'chiq | ha | ha | — |
+| Server tekshiruvi (`camera/check/`) | ha | yo'q | yo'q |
+| Imtihon kuzatuvi (`as_slots`) | ha | yo'q | yo'q |
 
-| | Rolli | Zaxira |
-|---|---|---|
-| Tekshiruv sahifasida | ha | ha |
-| Oldindan ko'rish oqimi | ha (slot = rol) | ha (slot = `spare:<kalit>`) |
-| Server tekshiruvi (`camera/check/`) | ha | yo'q |
-| Imtihon kuzatuvi (`as_slots`) | ha | yo'q |
-| Siyosat tekshiruvi | ha (`layout.in_use`) | yo'q |
-
-`layout.preview_slots()` (ko'rish) va `layout.as_slots()` (kuzatuv)
-ATAYLAB alohida. Har kartada uch segment (`roles.assign`): vazifani olgan
-qurilma eskisini oldingi egasiga beradi; YUZ ROLI BO'SH QOLMAYDI (o'rniga
-avval zaxira, keyin obyekt kamerasi ko'tariladi); yolg'iz kamerani o'chirib
-bo'lmaydi. Zaxiradagi IP kamera kredensiali `role="preview"` bilan
+`layout.preview_slots()` (tekshiruv oqimlari, slot = rol yoki
+`spare:<kalit>`) va `layout.as_slots()` (kuzatuv) ATAYLAB alohida.
+Zaxiradagi IP kamera kredensiali `role="preview"` bilan
 so'raladi. **IP kamera faqat shu kompyuterga biriktirilgan bo'lsa**
 ishlatiladi (`camera/config/` ro'yxati va `camera/stream/` kredensiali —
 bitta qoida, `devices.services._computer_cameras`: biriktirilgan + faol +
@@ -826,7 +861,7 @@ Kompyuter jadvalidagi unikallik (hammasi shartli — tirik yozuvlar orasida):
   biriktirilmagan bo'lsa yashirin. Kataklarda `pc` YO'Q
   (`WorkstationHeader` — `fields=("region", "zone", "mac", "ip")`).
   Imtihon sahifasida sarlavha yo'q. Logotipdan keyin — TASHKILOT NOMI
-  (`version.COMPANY_NAME`) va ostida bosqich; test nomi va xodim F.I.Sh.
+  (`version.COMPANY_DISPLAY_NAME`) va ostida bosqich; test nomi va xodim F.I.Sh.
   sarlavhada YO'Q (ekran oldida talabgor).
 * **Logotip — fayl** (`client/resources/images/logo.png`; PyInstaller'da
   `--add-data "resources;resources"`). Topilmasa vidjet yashirinadi.
@@ -904,9 +939,9 @@ admin, client tekshiruvi):
 
 | Yakun | Joy |
 |---|---|
-| «Yakunlash» yoki platformaning `finished_session` (client, `completed`) | bo'shaydi |
+| platformaning `finished_session` (client, `completed`) | bo'shaydi |
 | chetlashtirish (PANEL) | bo'shaydi |
-| dasturdan chiqish (Ctrl+Q), `expired`, "shaxs rad etildi" | band |
+| «Sahifani yopish» (sessiya OCHIQ qoladi), dasturdan chiqish (Ctrl+Q), `expired`, "shaxs rad etildi" | band |
 
 Bo'shatish yakun bilan BITTA tranzaksiyada (`session._release_seat` →
 `bookings.release_after_session`; `finish_session(completed=True)`,
@@ -1089,6 +1124,22 @@ TANLANMAYDI. Faqat UUID yoki faqat MAC bo'yicha taxminiy moslik QO'SHMANG.
   (`machine_uuid IS NULL` sharti `UPDATE` ichida), audit
   `meta.machine_uuid_bound`. Shu UUID boshqa yozuvda (boshqa MAC bilan)
   bo'lishi bog'lashni to'smaydi.
+* **`Computer.ip_address` — identifikator EMAS, tavsif: uni handshake YURITADI**
+  (`devices.services.sync_computer_ip`, test `devices/tests/test_computer_ip_sync.py`).
+  Kompyuterlar IP'siz yuklanadi, manzil DHCP'dan — mashina aytgan joriy LAN
+  IP (MAC bilan bitta adapter) yoziladi, FAQAT `verify_machine` `ok` VA
+  juftlik bilan (`legacy_no_mac` emas) — klonlangan/ko'chirilgan client
+  boshqa mashina manzilini yozmasin. Yaroqsiz manzil (loopback, APIPA,
+  link-local) yozilmaydi (`usable_lan_ip`). Bino ichida to'qnashuv
+  (`unique_computer_zone_ip`): eski egasi oflayn — undan olinadi (DHCP
+  qayta bergan); onlayn (`PRESENCE_TTL` ichida shu IP'ni aytgan) — hech kim
+  o'zgartirilmaydi, WARNING log. Qo'lda kiritilgan IP ham mashinanikiga
+  almashadi. Har o'zgarish auditda (`meta.ip_address` old/new, eski egasida
+  `moved_to_computer`). IP ruxsat qarorida ishlatilmaydi (`is_ip_allowed` —
+  server ko'rgan manzil); `resolve_computer` da — faqat UUID ham MAC ham
+  yo'q eski client uchun oxirgi zaxira. Login handshake client keshidagi
+  IP'ni yuboradi — dastur ishlab turganda manzil o'zgarsa, «Yangilash» yoki
+  qayta ishga tushirish yangilaydi.
 * UUID yubormaydigan eski client — `_verify_by_mac` (`basis="mac"`, o'zgarmagan).
 
 | `status` | Ma'nosi | Kim tuzatadi |
@@ -1153,11 +1204,12 @@ mashina va boshqa viloyat rad). Holat faqat `approve/` (kutayotganni
 tasdiqlaydi / bloklanganni blokdan chiqaradi) va `revoke/` (sabab
 majburiy). Sahifada tab sonlari — `stats/`.
 
-**Uchta manzil, uchta ma'no**:
+**To'rtta manzil, to'rtta ma'no**:
 
 | Qiymat | Kim aniqladi | Nimani bildiradi |
 |---|---|---|
 | `DeviceToken.reported_lan_ip` | client | qaysi MASHINA |
+| `Computer.ip_address` | client, faqat juftlik mos bo'lsa (`sync_computer_ip`) | kompyuterning JORIY LAN manzili (panel) |
 | `DeviceToken.last_ip` | server | so'rov qaysi manzildan kelgan |
 | `DeviceToken.public_ip` | server, operator login'ida | binoning TASHQI manzili |
 
@@ -1341,26 +1393,41 @@ ro'yxat 30 s da o'zi yangilanadi (`ResourcePage refetchInterval`).
 
 ### Kamera tekshiruvi va kuzatuv darvozasi
 
-**Client O'LCHAYDI, server BAHOLAYDI** (`services/camera_check.py`). Client
-serializer'i `ok`/`passed` maydonlarini qabul qilmaydi. 14 tekshiruv
-(`camera_check.evaluate`), kodlar `{rol}_{tekshiruv}`:
+**Tekshiruv FAQAT "kamera ishlaydimi"** (foydalanuvchi qarori). Ishlaydi =
+oqim ochildi va TIRIK kadr keldi (`CameraState.ONLINE`; o'lik/qora oqim
+hisoblanmaydi). FPS, rezolyutsiya, kechikish, yuz, yorug'lik, burchak
+O'LCHANMAYDI va baholanmaydi — QAYTARMANG (ilgari 14 tekshiruv bor edi,
+operator kun boshida sifat ogohlantirishlari bilan ikkilanardi; shaxs
+baribir FaceID'da). Sahifada jonli kadr va vazifa tanlovi YO'Q, yagona amal
+— pastdagi «Tekshirish».
 
-| Nosozlik | Majburiy kamerada | Ixtiyoriyda |
-|---|---|---|
-| FPS/rezolyutsiya/oqim | **to'siq** | ogohlantirish |
-| kechikish, yorug'lik, burchak | ogohlantirish | ogohlantirish |
-| **virtual kamera** | **to'siq** | **to'siq** |
+**Client — `ui/widgets/camera_panel.py`** (sof qism `proctoring/camera/measure.py`):
+sahifa ochilganda (`refresh`) AVTOMATIK, «Tekshirish» — xuddi shu + qurilmalarni
+qayta aniqlash. Ro'yxat (`camera/config/` + `discover_async`) → hamma kamera
+BIR VAQTDA ochiladi → birinchi tirik kadr «Ishladi», `LOCAL_TIMEOUT_S` (12) /
+`IP_TIMEOUT_S` (15) ichida kelmasa «Ishlamadi» + oqimning o'z sababi → oqimlar
+DARHOL yopiladi (FaceID o'sha kamerani ochadi) → rolli kameralar serverga
+(sifat maydonlarisiz). Kechikkan javob avlod raqami bilan tashlanadi (`_gen`).
+**«Davom etish» o'chiq** (`exam_select_page._camera_block`): tekshiruv ketmoqda,
+istalgan kamera (zaxira ham) ishlamadi, kamera yo'q, server rad etdi yoki
+javob bermadi; tekshirilmagan/eskirgan — faqat `check_required` da. Kamera
+sababi o'ng kartada TAKRORLANMAYDI (1366x768 ga sig'maydi) — «Tayyorgarlik»
+qatori va chapdagi xabar.
+
+**Server qaror qiladi** (`services/camera_check.py`, client'ning `ok`/`passed`
+i qabul qilinmaydi), kodlar `{rol}_{tekshiruv}`:
+
+| Holat | Natija |
+|---|---|
+| kamera yo'q (`{rol}_available`) | siyosat talab qilsa (`primary_required`/`secondary_required`) to'siq, aks holda tekshirilmaydi |
+| bor, ishlamadi (`{rol}_works`: ochilmadi yoki `frames == 0`) | DOIM to'siq (majburiy bo'lmasa ham) |
+| virtual (`{rol}_virtual`, `allow_virtual` siz) | DOIM to'siq — xavfsizlik, sifat emas |
 
 Natija Redis'da (`cam:check:{device_id}`, `CAMERA_CHECK.SNAPSHOT_TTL`) va
-`proctoring/start/` da `ExamSession.camera_check` ga ko'chiriladi.
-
-**Har kamera alohida tekshiriladi** (tavsiya — yuz kamerasi):
-
-* `measured` bayrog'i — "bor, lekin tekshirilmadi" (`available=False` dan
-  boshqa); tekshirilmagani `{rol}_checked` (majburiyda to'siq);
-* server xom o'lchovlarni saqlaydi va birlashtiradi
-  (`camera_check._merge_measurements`) — chegaralari: `SNAPSHOT_TTL` va
-  qurilma almashgani (`local_index` mos kelmasa).
+`proctoring/start/` da `ExamSession.camera_check` ga ko'chiriladi. Eski client
+kameralarni alohida tekshirib `measured=False` yuboradi — server oldingi
+o'lchovni birlashtiradi (`_merge_measurements`: `SNAPSHOT_TTL` va qurilma
+almashgani), tekshirilmagani `{rol}_checked`.
 
 **`client/proctoring/start/` — yagona darvoza**: `exam/access/` dan keyin,
 WebView'dan OLDIN. Rad javoblari: `camera_check_required` (takrorlash) va
@@ -1385,9 +1452,10 @@ yoki `_CHECK_MARGIN_S` (10 daq) qolgan bo'lsa qidiruvni YUBORMAYDI va kutish
 paytida (30 s) ogohlantiradi — aks holda "Yakunlash" dan keyingi talabgor
 yuzdan o'tib bo'lgach rad etilardi. `expires_in` yo'q (eski server) — to'silmaydi.
 
-**"Test ochilmoqda" ekrani** (`ui/widgets/launch_screen.py`, MD3, to'liq
-QPainter) — `ExamWebViewPage.start()` dan platformaning BIRINCHI
-`LoadSucceeded` igacha; qadamlar: kuzatuv → brauzer → platforma
+**"Sahifa ochilmoqda" ekrani** (`ui/widgets/launch_screen.py`, MD3, to'liq
+QPainter; ekran matnida "test" so'zi YO'Q — foydalanuvchi qarori) —
+`ExamWebViewPage.start()` dan platformaning BIRINCHI `LoadSucceeded`
+igacha; qadamlar: imtihon → oyna → sahifa
 (`loadProgress` foizi). Xato ekrani chiqqanda (`described` bor, to'silgan
 host, renderer qulashi), rad javobi, `stop`/`finish` da yopiladi;
 `ERR_ABORTED` (yo'naltirish) uni yopmaydi; 45 s xavfsizlik chegarasi.
@@ -1408,7 +1476,16 @@ yuborilmaydi). Serverga hodisa ketmaydi (`client_anomaly` ballga qo'shilardi).
 (`ui/widgets/exam_menu.py:ExamActionMenu`, MD3 FAB menu, pastki o'ng):
 yopiq holatda fon ~28%, ostidagi test matni o'qiladi; vidjet faqat tugma
 o'lchamida (atrofni bosishni to'smaydi). Bosilganda to'rt band: aloqa,
-sahifani yangilash, texnik muammo, yakunlash (eng uzoqda). Tashqariga bosish
+sahifani yangilash, texnik muammo, **«Sahifani yopish»** (eng uzoqda).
+«Sahifani yopish» (`_on_close_clicked`) — TASDIQSIZ va sessiyani
+YAKUNLAMAYDI (foydalanuvchi qarori; ilgari «Imtihonni yakunlash» +
+`FinishDialog` edi): dalil `finish` dagi tartibda ketadi, oxirida faqat
+`proctoring/stop/` (`_finish_with_recording(finish_session=False)`),
+mashinada hammasi to'xtaydi (`stop()`), `page_closed` → `MainWindow.
+_on_page_closed`: `reset_flow` + JSHSHIR sahifasi, `_close_held_session`
+CHAQIRILMAYDI. Sessiya `in_progress`, joy band: shu talabgor shu
+kompyuterda qayta kirsa eski sessiya yopiladi (`_replace_previous_on_device`),
+boshqa kompyuterda — proktor yakunlaguncha. Tashqariga bosish
 (YUTILMAYDI), Esc, 8 s harakatsizlik yopadi. Hammasi bitta `paintEvent`
 da — bola vidjet/uslub jadvali shaffof fonni buzardi. Doimiy panelni
 qaytarmang: u test sahifasining pastki qismini yopib turardi.
@@ -1774,10 +1851,9 @@ Qobiq bitta — `base.py:CardDialog` (ramkasiz, shaffof fon, 28 px karta, soya).
 * Dialoglar 520–560 px.
 * Til almashtirgich yo'q (dialogda ham, oynada ham); tilni almashtirishning
   yagona yo'li — `alt+shift`, u hech qachon bloklanmaydi (`_NEVER_BLOCKED`).
-* **`QInputDialog`/`QMessageBox` ishlatilmaydi.** Yakunlash tasdig'i —
-  `finish_dialog.py:FinishDialog` (kim, JSHSHIR niqobi, kompyuter, vaqt);
-  fokus «Testga qaytish» da, «Yakunlash» — yagona to'ldirilgan qizil tugma
-  (`danger_button_style`).
+* **`QInputDialog`/`QMessageBox` ishlatilmaydi.** Yakunlash tasdig'i
+  (`finish_dialog.py:FinishDialog`) endi CHAQIRILMAYDI — menyuda
+  «Sahifani yopish» tasdiqsiz; dialogni qaytarmang.
 * **Imtihon sahifasida xabar suzadi** (`indicators.Snackbar`, pastki chap);
   layoutdagi blok sahifani surardi — u faqat boshqa sahifalarda.
 * **Forma xabari — `ui/widgets/notice.py:Notice`** (MD3 tonal blok: chizilgan
@@ -2017,7 +2093,11 @@ ProctoringClientSetup-1.0.0-gpu.exe /VERYSILENT [/INVENTORY_CODE=INV-001]
   `msvcp140_1.dll` faqat `PyQt6/Qt6/bin` da qolgan va runtime'siz
   mashinada ORT importi yiqilgan. Build mashinasidagi tutun tekshiruvi
   buni KO'RMAYDI (System32 da runtime bor).
-* Avtostart — Task Scheduler (`installer/autostart.ps1`), `HKLM\Run` emas.
+* **Avtostart YO'Q** (foydalanuvchi qarori): kompyuter yoqilganda dastur o'zi
+  ochilmaydi. Task Scheduler vazifasi (`installer/autostart.ps1`) TRIGGERSIZ
+  qoladi va har o'rnatishda yaratiladi — faqat yuqori huquq uchun
+  (`schtasks /Run`, `core/elevation.py`). Vazifani O'CHIRMANG (client admin
+  huquqisiz qolib tozalash yarim qoladi) va «at logon» triggerni qaytarmang.
 * **Administrator huquqi — vazifa orqali, manifest emas** (`uac_admin=False`
   qoladi — UAC oynasi kioskni to'xtatardi). Oddiy huquqda ochilgan nusxa
   (yorliq, `.exe`) mutex'dan keyin o'zini `schtasks /Run` bilan qayta
@@ -2098,9 +2178,32 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
 * **Viloyat chegarasi — uch qatlam** (`apps/users/tests/test_region_access.py`):
   * **KIM**: `Role.is_global` yoki superuser — respublika; qolganlari —
     `User.region`. Viloyat roli + viloyat yo'q (`User.lacks_region`) —
-    panelda HECH NARSA (`HasRegionAssignment` 403 `region_not_assigned`;
-    client yuzasiga ulanmagan). Panel `RegionMissingState`;
+    panelda HECH NARSA (`HasRegionAssignment` 403 `region_not_assigned`),
+    client'da ham (quyidagi qoida). Panel `RegionMissingState`;
     `UserWriteSerializer` bunday hisobni rad etadi.
+  * **CLIENT — operator viloyati = mashina viloyati**
+    (`REQUIRE_OPERATOR_REGION_MATCH`, standart `true`; test
+    `apps/devices/tests/test_operator_region.py`). Qoida BITTA —
+    `devices.services.operator_region_problem`: respublika roli/superuser —
+    hamma joyda; viloyatsiz viloyat roli — hech qayerda; aks holda
+    `user.region == machine_region` (qurilma → kompyuter → bino → viloyat,
+    qurilma yo'q bo'lsa server ko'rgan IP binosi; aniqlanmasa — o'tkaziladi,
+    imtihonni boshqa darvozalar to'sadi). Rad — 403 `region_mismatch`
+    (`details.user_region`/`machine_region`) / `region_not_assigned`.
+    UCH kirish nuqtasi: login (`check_client_login`, IP'dan keyin), HAR
+    sessiyasiz client so'rovi (`client_views.OperatorRegionPermission` —
+    JWT mashinaga bog'lanmagan, `X-Device-ID` kredensial emas: faqat login'da
+    tekshirish JSHSHIR qidiruvi/FaceID'ni ochiq qoldirardi), Ctrl+Q dagi o'z
+    paroli (boshqa viloyatda kalit emas — `exit_region_mismatch`, mashina
+    viloyatining chiqish paroli ishlaydi). OCHIQ IMTIHON (sessiya tokeni)
+    tekshirilmaydi — ketayotgan imtihon uzilmaydi. `User.zone` ATAYLAB
+    cheklov emas (hisob viloyatga bitta; ma'lumot uchun to'ldirilgan maydonni
+    to'siqqa aylantirish imtihon kuni qulflardi). `false` — rad etmaydi,
+    `client_access.log` ga "VILOYAT MOS EMAS ... O'TKAZILDI" (login, Ctrl+Q):
+    joriy qilishda kim boshqa viloyatda ishlayotganini shu ko'rsatadi.
+    **Himoya IP bog'lanishi kuchida**: mashinani faqat server ko'rgan IP
+    tasdiqlaydi — `AllowedPublicIp` da binoga bog'lanmagan yozuv yoki ikki
+    viloyatni qamraydigan tarmoq bu zanjirni bo'shatadi.
   * **O'QISH**: har `get_queryset()`; so'rovdagi viloyat —
     `common.permissions.scope_region_id`. Audit — `actor__region`.
   * **YOZISH**: serializer'da `common.region_scope.ensure_in_region`. Umumiy
@@ -2172,7 +2275,9 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
   dasturni yopmay imtihon tanlashga o'tkazardi. Ochiq imtihonda
   (`warning`) Enter hech narsa qilmaydi — faqat «Chiqish» tugmasi.
 * **Chiqish paroli** — `client/exit/verify/`: xodimning o'z paroli (JWT
-  bo'lsa) yoki `controls.ClientExitPassword` (har viloyat uchun, hash;
+  bo'lsa, faqat O'Z viloyati mashinasida — `operator_region_error`) yoki
+  `controls.ClientExitPassword` (MASHINA viloyatiniki —
+  `devices.services.machine_region`, hash;
   API qaytarmaydi). Endpoint autentifikatsiyasiz (`ExitVerify*Throttle`).
   Parol sozlanmagan — `exit_password_not_configured`, client tasdiqlash
   dialogiga o'tadi. **Chegara FAQAT XATO urinishni sanaydi**
@@ -2208,6 +2313,16 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
   butun qidiruvni 5 daqiqaga yopardi.
 * Har client login'i (ruxsat HA/YO'Q, manba IP, qurilma) →
   `backend/logs/client_access.log` (`client_access` logger), `AuditLog` ga emas.
+  `KIRISH` qatorining formati (`settings.LOGGING` `access`) —
+  `manage.py login_peaks` shuni o'qiydi, o'zgartirsangiz buyruqni ham.
+* **Login/Ctrl+Q narxi — parol xeshi** (Django 6: pbkdf2_sha256, 1 200 000
+  takror, o'lchangan ~0.75 s/tekshiruv; yangi kod — viloyat qoidasi, IP
+  sinxroni — qo'shimcha vaqt bermaydi, o'lchangan). Sig'im ~ yadrolar /
+  xesh vaqti login/s; client 30 s kutadi. Haqiqiy cho'qqi —
+  `python manage.py login_peaks` (faqat o'qiydi: jurnal + aylanmalari +
+  `.gz`, Ctrl+Q — audit `client_exit`/`client_back`, xeshni shu serverda
+  o'lchaydi, kunlar bo'yicha yuk va 10 s to'lqin navbati). Takrorlanishni
+  kamaytirish — xavfsizlik qarori, buyruq natijasisiz qilmang.
 
 > `README.md` dagi qurilma HMAC imzosi (`X-Device-Signature`) **olib
 > tashlangan** (sababi `authentication.py` docstring'ida). Client oqimida
@@ -2325,6 +2440,19 @@ deploy'ni (`deploy.sh`) yangi `dist` almashtirilishidan OLDIN to'xtatadi.
 * **Yuz balli shkalasi** (`max(0, cos)*100`) ikki tomonda bir xil;
   o'zgarsa chegaralar va ballar migratsiya bilan ko'chiriladi.
 * **`face_checks` ni serverda oshirmang** — client `hset` bilan yozadi.
+* **Sessiya holatini ESKI nusxadan `save()` qilmang** — `session` so'rov
+  boshida olingan, shu orada proktor chetlashtirgan bo'lishi mumkin
+  (`terminated` qaytib ochilsa token DB yo'lida yana qabul qilinadi).
+  Yakunlash — `session._lock_open` (`select_for_update` + qayta o'qish),
+  bitta o'tish — shartli `filter(status=...).update(...)`.
+* **Xavf ballini Redis'dan xom o'qimang** — `risk.current_for_session`
+  (pasayish bilan); oshirish faqat `risk.apply` (`bump_risk` olib
+  tashlangan: `risk_at` siz yozish ballni yutardi). `_add` — `WATCH`/`MULTI`.
+* **Talabgor qulfi tranzaksiya bilan qaytmaydi** — `verify_initial_face`
+  `_atomic_releasing_candidate_lock` bilan: yiqilsa faqat YANGI olingan
+  qulf (`LOCK_ACQUIRED`) qaytariladi, `LOCK_RENEWED` — oldingi ochiq
+  sessiyaniki. `opaque_key` — kalitli HMAC (`TOKEN_HASH_KEY`), uni
+  o'zgartirish faol qulflarni yetim qoldiradi (TTL bilan so'nadi).
 * **`multipart/form-data` da `embedding` JSON satr** va DRF uni bir
   elementli ro'yxatda beradi — `EmbeddingField` ikkala shaklni ochadi.
 * **`FaceVerificationLog.session` NULL mumkin** — `select_related("session")`
@@ -2346,6 +2474,29 @@ deploy'ni (`deploy.sh`) yangi `dist` almashtirilishidan OLDIN to'xtatadi.
   (dev'da WSL2 Redis bilan 45–60 s). Consumer'lar layer xatosida `1011`
   bilan yopiladi; panel (`useLiveMonitor`) "ulangan" deb faqat `subscribed`
   dan keyin ko'rsatadi.
+* **Panel WebSocket'i token muddatida UZILMAYDI** (`MonitorConsumer`):
+  panel yangi access token'ni ochiq ulanishga `{"action": "auth"}` bilan
+  beradi (interceptor yangilagach, 5 s tekshiruv); kelmasa `exp` +
+  `TOKEN_GRACE_S` (120 s) dan keyin 4401. Har `REVALIDATE_EVERY_S` (60 s)
+  xodim bazadan qayta o'qiladi (o'chirilgan — 4401, ruxsat olingan — 4403).
+  Panelda o'zimiz refresh QILMAYMIZ — interceptor bilan parallel refresh
+  (rotatsiya + blacklist) xodimni chiqarib yuborardi.
+* **Uzilishdan keyin lenta TO'LDIRILADI** — `sessions/live-events/?zones=&since=`
+  (WebSocket `event` bilan bir xil shakl, `ingest.broadcast_detail`,
+  `MONITOR_MIN_SEVERITY`, ko'pi bilan 30 daqiqa / 200 ta). Oyna SERVER
+  soatida (`subscribed.server_time`), ikki bosqich (darhol + 8 s —
+  o'rta jiddiylik Redis oqimidan ~5 s da yoziladi), takror kaliti
+  `session_id|event_type|occurred_at`. Channel layer xabar saqlamaydi.
+* **Proktor buyruqlari (ogohlantirish, davom ettirish) — WebSocket + heartbeat**
+  (`proctoring/services/commands.py`): `send_client_command` buyruqni avval
+  Redis navbatiga qo'yadi (sessiya ichida `id`, `INCR`), keyin WebSocket'ga
+  o'sha `id` bilan; heartbeat javobi (`commands`) tasdiqlanmaganlarini
+  qaytaradi, client bajarganlarini `ack_commands` bilan tasdiqlaydi va
+  `id` bo'yicha BIR MARTA bajaradi (`client/services/realtime.py:CommandInbox`,
+  `SessionMonitor.attach_commands`). "Oxirgi id" EMAS, aniq ro'yxat — oraliq
+  buyruq yo'qolmasin. `terminate` navbatga tushmaydi (token bekor, heartbeat
+  404), `warning` 10 daqiqada eskiradi. Ilgari kanal uzilgan lahzadagi
+  ogohlantirish izsiz yo'qolardi, panel esa «yuborildi» derdi.
 * **Davriy vazifada `expires` MAJBURIY** (`test_celery_config`). Navbatni
   tozalashda bir martalik vazifalarni (`report_session_result`) o'chirmang.
 * **`celery beat` bittadan ortiq** — ingest buferida dublikat.
@@ -2415,11 +2566,11 @@ deploy'ni (`deploy.sh`) yangi `dist` almashtirilishidan OLDIN to'xtatadi.
   `IconBadge`, `StatusIcon`/`StatusChip`, `SegmentProgress`, `RippleButton`,
   `elevate`/`reveal`/`shake`); kamera/test va JSHSHIR sahifalari shulardan,
   ikkalasi 1366x768 ga SIG'ADI (talabgor topilganda «TEKSHIRISH» va sarlavha
-  yig'iladi, kamera amallari karta sarlavhasida). Bir martalik animatsiya
-  vidjetning BOLASI EMAS (`md3._RUNNING`): bola bo'lsa `deleteLater` paytida
-  `finished` yarim o'chirilgan vidjetga murojaat qilib jarayonni qulatardi.
-  Jonli video bor kartaga `QGraphicsEffect` (soya) QO'YMANG — har kadrda
-  butun daraxt qayta chiziladi; kadr ustidagi belgilar `CameraPreview.paintEvent` da.
+  yig'iladi; kamera kartasida ro'yxat scroll ichida, «Tekshirish» pastda). Bir
+  martalik animatsiya vidjetning BOLASI EMAS (`md3._RUNNING`): bola bo'lsa
+  `deleteLater` paytida `finished` yarim o'chirilgan vidjetga murojaat qilib
+  jarayonni qulatardi. Jonli video bor kartaga (FaceID) `QGraphicsEffect`
+  (soya) QO'YMANG — har kadrda butun daraxt qayta chiziladi.
   Sarlavhadagi bino/viloyat nomi «…» bilan QISQARADI (`header._ElidedValue`,
   to'liq nom tooltip'da): paneldagi uzun bino nomi sahifani 1366 px dan
   kengaytirib, o'ng chetni ekrandan chiqarardi. 1366 ni soxta qisqa nom

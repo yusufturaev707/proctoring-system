@@ -415,12 +415,14 @@ _DETAIL_TEXT_LIMIT = 120
 _DETAIL_LIST_LIMIT = 5
 
 
-def _broadcast_detail(raw_payload) -> dict:
+def broadcast_detail(raw_payload) -> dict:
     """
     Payload'dan dashboard uchun ixcham tafsilot ajratadi.
 
     Har bir qiymat turi va uzunligi bo'yicha CHEKLANADI — bu yerda
-    client bergan ma'lumot proktorning brauzeriga o'tadi.
+    client bergan ma'lumot proktorning brauzeriga o'tadi. WebSocket
+    (`_broadcast`) va uzilishdan keyingi to'ldirish (`sessions/live-events/`)
+    SHU funksiyadan o'tadi — panelga ikki xil shakl bormasin.
     """
     if isinstance(raw_payload, str):
         try:
@@ -479,7 +481,7 @@ def _broadcast(record: dict) -> None:
                     "occurred_at": record["occurred_at"],
                     # Hodisani bir qatorda tushuntiradigan ixcham
                     # tafsilot (oq ro'yxat bo'yicha, cheklangan).
-                    "detail": _broadcast_detail(record.get("payload")),
+                    "detail": broadcast_detail(record.get("payload")),
                 },
             },
         )

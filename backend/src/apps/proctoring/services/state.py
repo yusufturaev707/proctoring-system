@@ -18,7 +18,7 @@ import time
 
 from django.conf import settings
 
-from apps.common.redis_client import acquire_lock, get_redis, release_lock
+from apps.common.redis_client import acquire_lock_state, get_redis, release_lock
 
 _PREFIX = "sess"
 
@@ -52,6 +52,16 @@ def pending_key(challenge: str) -> str:
 
 def zone_online_key(zone_id: int) -> str:
     return f"{_PREFIX}:online:{zone_id}"
+
+
+def command_queue_key(session_id: int) -> str:
+    """Tasdiqlanmagan proktor buyruqlari (`services/commands.py`)."""
+    return f"{_PREFIX}:cmd:{session_id}"
+
+
+def command_seq_key(session_id: int) -> str:
+    """Sessiya ichidagi buyruq tartib raqami (`INCR`)."""
+    return f"{_PREFIX}:cmdseq:{session_id}"
 
 
 # --------------------------------------------------------------------------
@@ -130,15 +140,20 @@ def consume_pending(challenge: str) -> dict | None:
 # --------------------------------------------------------------------------
 # "Bitta talabgor = bitta faol sessiya" qulfi
 # --------------------------------------------------------------------------
-def lock_candidate(pinfl: str, exam_id: int, owner: str, ttl: int | None = None) -> bool:
+def lock_candidate(pinfl: str, exam_id: int, owner: str, ttl: int | None = None) -> str | None:
     """
     "Do'stim mening o'rnimga topshiradi" hujumini yopadi.
 
     Atomik SETNX: ikkita kompyuterdan bir vaqtda urinilsa, faqat bittasi
     o'tadi. Bu tekshiruvni Python'da qilish (`if not exists: set`) race
     condition beradi.
+
+    Qaytadi: `LOCK_ACQUIRED` (yangi), `LOCK_RENEWED` (shu ega avvaldan
+    ushlab turgan) yoki `None` (boshqa ega). Farq sessiya yaratish
+    yiqilganda kerak — faqat YANGI olingan qulf qaytariladi
+    (`session._create_session`).
     """
-    return acquire_lock(
+    return acquire_lock_state(
         candidate_lock_key(pinfl, exam_id),
         owner,
         ttl or settings.PROCTORING["SESSION_TOKEN_TTL"],
@@ -190,26 +205,25 @@ def increment(session_id: int, field: str, amount: int = 1) -> int:
 
 
 def reset_counter(session_id: int, field: str) -> None:
-    """Hisoblagichni nolga qaytaradi (masalan muvaffaqiyatli FaceID'dan keyin)."""
+    """
+    Hisoblagichni nolga qaytaradi (masalan muvaffaqiyatli FaceID'dan keyin).
+
+    TTL HAM qo'yiladi: holat kaliti muddati tugagan bo'lsa `HSET` uni
+    TTL'siz qayta yaratardi va `noeviction` Redis'da u abadiy qolardi.
+    """
     client = get_redis()
+    key = state_key(session_id)
     pipe = client.pipeline()
-    pipe.hset(state_key(session_id), field, 0)
+    pipe.hset(key, field, 0)
+    pipe.expire(key, settings.PROCTORING["SESSION_TOKEN_TTL"])
     pipe.sadd(dirty_set_key(), session_id)
     pipe.execute()
 
 
-def bump_risk(session_id: int, delta: int) -> int:
-    """
-    Xavf ballini oshiradi (0–100 oralig'ida).
-
-    Proktor 10 000 sessiyani ko'ra olmaydi — u eng xavflilarini ko'rishi
-    kerak. Shu ball tartiblash uchun ishlatiladi.
-    """
-    value = increment(session_id, "risk", delta)
-    if value > 100:
-        get_redis().hset(state_key(session_id), "risk", 100)
-        return 100
-    return value
+#: Xavf balli bu yerda OSHIRILMAYDI — faqat `services/risk.py:apply` orqali
+#: (og'irlik, cooldown, pasayish va tarkib bitta joyda). Ilgarigi
+#: `bump_risk` `risk_at` ni yangilamay `risk` ga qo'shardi va qo'shilgan
+#: ball pasaygan ball ustida izsiz yutilib ketardi.
 
 
 def get_state(session_id: int) -> dict:
@@ -249,6 +263,8 @@ def clear_state(session_id: int, zone_id: int | None = None) -> None:
     client = get_redis()
     pipe = client.pipeline()
     pipe.delete(state_key(session_id))
+    # Yakunlangan sessiyaga buyruq yetkazilmaydi (heartbeat yo'q).
+    pipe.delete(command_queue_key(session_id), command_seq_key(session_id))
     pipe.srem(dirty_set_key(), session_id)
     if zone_id is not None:
         pipe.zrem(zone_online_key(zone_id), str(session_id))

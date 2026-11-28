@@ -140,6 +140,26 @@ class PinflTests(SimpleTestCase):
         self.assertEqual(len(key), 32)
         self.assertNotIn("12345678901234", key)
 
+    def test_opaque_key_is_keyed(self):
+        """
+        Kalitsiz SHA-256 EMAS: 10^14 lik JSHSHIR maydoni orqaga hisoblanadi.
+
+        Kalit kod bilan emas, sozlama bilan aniqlanadi — boshqa
+        `TOKEN_HASH_KEY` boshqa qiymat beradi.
+        """
+        import hashlib
+
+        value = "12345678901234"
+        key = crypto.opaque_key(value)
+        self.assertNotEqual(key, hashlib.sha256(value.encode()).hexdigest()[:32])
+
+        with self.settings(TOKEN_HASH_KEY="boshqa-kalit-" + "x" * 40):
+            crypto._KeyCache.reset()
+            try:
+                self.assertNotEqual(crypto.opaque_key(value), key)
+            finally:
+                crypto._KeyCache.reset()
+
 
 class ConstantTimeCompareTests(SimpleTestCase):
     def test_equal_and_not_equal(self):

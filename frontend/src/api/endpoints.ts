@@ -57,6 +57,8 @@ export const system = {
 export const sessions = {
   ...crud('/sessions/'),
   live: (params?: QueryParams): Data => api.get('/sessions/live/', { params }).then((r) => r.data),
+  // WebSocket uzilgan oraliqdagi hodisalar (`useLiveMonitor` lentani to'ldiradi).
+  liveEvents: (params?: QueryParams): Data => api.get('/sessions/live-events/', { params }).then((r) => r.data),
   events: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/events/`, { params }).then((r) => r.data),
   faceLogs: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/face-logs/`, { params }).then((r) => r.data),
   screenshots: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/screenshots/`, { params }).then((r) => r.data),

@@ -140,6 +140,36 @@ class ScoringTests(RedisStateMixin, TestCase):
         self.assertEqual(self.add("looking_away", now=1000.0, weight=5), 5)
         self.assertEqual(self.add("multiple_faces", now=1000.0, weight=20), 25)
 
+    def test_concurrent_add_is_not_lost(self):
+        """
+        O'qish va yozish oralig'ida boshqa so'rov qo'shgan ball YO'QOLMAYDI.
+
+        Ilgari `HMGET` va `HSET` alohida edi: ikkinchi so'rov eski ballni
+        o'qib, birinchisining natijasini bosib ketardi (30 + 20 = 20).
+        Poyga aniq takrorlanadi: o'qishdan keyingi hisob paytida boshqa
+        ulanish ballni yozadi.
+        """
+        from unittest import mock
+
+        from apps.common.redis_client import get_redis
+        from apps.proctoring.services import state as session_state
+
+        key = session_state.state_key(self.session.pk)
+        real_decayed = risk_service._decayed
+        raced = []
+
+        def racing(**kwargs):
+            if not raced:
+                raced.append(True)
+                get_redis().hset(key, mapping={"risk": 30, "risk_at": 1000})
+            return real_decayed(**kwargs)
+
+        with mock.patch.object(risk_service, "_decayed", side_effect=racing):
+            value = self.add("multiple_faces", now=1000.0, weight=20)
+
+        self.assertEqual(value, 50)
+        self.assertEqual(int(get_redis().hget(key, "risk")), 50)
+
     def test_cooldown_blocks_repeat(self):
         """
         Kamera burchagi noto'g'ri bo'lgani uchun yuz vaqti-vaqti

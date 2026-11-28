@@ -80,6 +80,17 @@ class ProblemRuleTests(SimpleTestCase):
         self.assertNotIn("http_5xx", few)
         self.assertEqual(many["http_5xx"], "critical")
 
+    def test_slow_p95_counts_only_timed_requests(self):
+        """Parol hash'i so'rovlari p95 ga kirmaydi — chegara vaqti o'lchanganlar soni."""
+        few = codes({"requests": {"5m": {
+            "count": 1000, "latency_count": 10, "error_pct": 0.0, "p95_ms": 900,
+        }}})
+        many = codes({"requests": {"5m": {
+            "count": 1000, "latency_count": 1000, "error_pct": 0.0, "p95_ms": 900,
+        }}})
+        self.assertNotIn("http_slow", few)
+        self.assertEqual(many["http_slow"], "warning")
+
     def test_disk_forecast(self):
         found = codes({"disks": {"mounts": [{
             "mount": "/srv", "percent": 50, "free": 10 << 30, "contains": ["screenshots"],

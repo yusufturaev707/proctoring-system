@@ -171,6 +171,27 @@ class ClientConsumerAuthTests(TransactionTestCase):
         self.assertEqual(message["payload"]["reason"], "Qoida buzildi")
         await communicator.disconnect()
 
+    async def test_queued_command_carries_its_id_over_websocket(self):
+        """Client WebSocket va heartbeat'dan kelgan BIR buyruqni `id` bo'yicha taniydi."""
+        if not redis_available():
+            self.skipTest("Redis mavjud emas")
+        from asgiref.sync import sync_to_async
+
+        from apps.proctoring.services.realtime import send_client_command
+
+        communicator = await self._connect(header=self.raw_token)
+        await communicator.connect()
+        await communicator.receive_json_from()
+
+        command_id = await sync_to_async(send_client_command)(
+            session_id=self.session.pk, command="warning", payload={"message": "Diqqat"}
+        )
+
+        message = await communicator.receive_json_from()
+        self.assertEqual(message["payload"]["id"], command_id)
+        self.assertEqual(message["payload"]["message"], "Diqqat")
+        await communicator.disconnect()
+
 
 class MonitorConsumerTests(TransactionTestCase):
     def setUp(self):
@@ -242,6 +263,165 @@ class MonitorConsumerTests(TransactionTestCase):
         message = await communicator.receive_json_from()
         self.assertEqual(message["groups"], [])
         await communicator.disconnect()
+
+    async def test_malformed_zone_ids_are_ignored(self):
+        """Yaroqsiz id consumer'ni yiqitmaydi — faqat to'g'rilari obuna bo'ladi."""
+        from asgiref.sync import sync_to_async
+
+        communicator = await self._connect(await sync_to_async(access_token)(self.proctor))
+        await communicator.connect()
+        await communicator.receive_json_from()
+
+        await communicator.send_json_to(
+            {"action": "subscribe", "zones": ["abc", {"x": 1}, None, True, str(self.zone.pk)]}
+        )
+        message = await communicator.receive_json_from()
+        self.assertEqual(message["groups"], [f"zone.{self.zone.pk}"])
+
+        await communicator.send_json_to({"action": "subscribe", "zones": "abc"})
+        message = await communicator.receive_json_from()
+        self.assertEqual(message["groups"], [f"zone.{self.zone.pk}"])
+        await communicator.disconnect()
+
+    async def _open(self, user):
+        from asgiref.sync import sync_to_async
+
+        communicator = await self._connect(await sync_to_async(access_token)(user))
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected)
+        await communicator.receive_json_from()  # "connected"
+        return communicator
+
+    async def _expect_close(self, communicator, code):
+        await communicator.send_json_to({"action": "ping"})
+        message = await communicator.receive_output()
+        self.assertEqual(message["type"], "websocket.close")
+        self.assertEqual(message["code"], code)
+        await communicator.disconnect()
+
+    async def test_open_connection_is_closed_when_the_token_expires(self):
+        """
+        Yangi token kelmasa ochiq ulanish muddat + imkoniyat vaqtidan keyin yopiladi (4401).
+
+        Ilgari ruxsat faqat ulanishda tekshirilardi va 30 daqiqalik token
+        bilan ochilgan tab soatlab hodisa olaverardi. Panel 4401 da
+        tokenni yangilab qayta ulanadi (`useLiveMonitor`).
+        """
+        import time as time_module
+
+        communicator = await self._open(self.proctor)
+        with mock.patch(
+            "apps.proctoring.consumers._now", return_value=time_module.time() + 3600
+        ):
+            await self._expect_close(communicator, CLOSE_UNAUTHORIZED)
+
+    async def _open_with(self, token: str):
+        communicator = await self._connect(token)
+        connected, _ = await communicator.connect()
+        self.assertTrue(connected)
+        await communicator.receive_json_from()  # "connected"
+        return communicator
+
+    @staticmethod
+    def _short_token(user, seconds: int = 60):
+        """Muddati `seconds` dan keyin tugaydigan token va uning `exp` i."""
+        from datetime import timedelta
+
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        token = AccessToken.for_user(user)
+        token.set_exp(lifetime=timedelta(seconds=seconds))
+        return str(token), int(token["exp"])
+
+    async def _ping(self, communicator) -> dict:
+        await communicator.send_json_to({"action": "ping"})
+        return await communicator.receive_json_from()
+
+    async def test_expired_token_has_a_grace_period(self):
+        """
+        Muddat tugagan lahzada uzilmaydi — panelga yangi token yuborishga vaqt bor.
+
+        Aks holda har 30 daqiqada qayta ulanish bo'lardi va shu oraliqdagi
+        hodisalar lentadan yo'qolardi.
+        """
+        from asgiref.sync import sync_to_async
+
+        from apps.proctoring.consumers import TOKEN_GRACE_S
+
+        raw, exp = await sync_to_async(self._short_token)(self.proctor)
+        communicator = await self._open_with(raw)
+        with mock.patch("apps.proctoring.consumers._now", return_value=exp + TOKEN_GRACE_S - 5):
+            self.assertEqual((await self._ping(communicator))["type"], "pong")
+        await communicator.disconnect()
+
+    async def test_fresh_token_extends_the_open_connection(self):
+        """`auth` amali — qayta ulanmasdan: eski token imkoniyat vaqtidan o'tsa ham ulanish tirik."""
+        from asgiref.sync import sync_to_async
+
+        from apps.proctoring.consumers import TOKEN_GRACE_S
+
+        raw, exp = await sync_to_async(self._short_token)(self.proctor)
+        communicator = await self._open_with(raw)
+
+        await communicator.send_json_to(
+            {"action": "auth", "token": await sync_to_async(access_token)(self.proctor)}
+        )
+        self.assertEqual((await communicator.receive_json_from())["type"], "auth_ok")
+
+        with mock.patch("apps.proctoring.consumers._now", return_value=exp + TOKEN_GRACE_S + 60):
+            self.assertEqual((await self._ping(communicator))["type"], "pong")
+        await communicator.disconnect()
+
+    async def test_another_users_token_closes_the_connection(self):
+        """Tab'da boshqa xodim kirgan — obuna eskisining ko'lamida, qayta ulansin."""
+        from asgiref.sync import sync_to_async
+
+        other = await sync_to_async(factories.make_user)(
+            permissions=["sessions.view"], region=self.region
+        )
+        communicator = await self._open(self.proctor)
+        await communicator.send_json_to(
+            {"action": "auth", "token": await sync_to_async(access_token)(other)}
+        )
+        message = await communicator.receive_output()
+        self.assertEqual(message["type"], "websocket.close")
+        self.assertEqual(message["code"], CLOSE_UNAUTHORIZED)
+        await communicator.disconnect()
+
+    async def test_invalid_auth_token_keeps_the_connection(self):
+        """Yaroqsiz yangi token joriy (hali amaldagi) ulanishni uzmaydi."""
+        communicator = await self._open(self.proctor)
+        await communicator.send_json_to({"action": "auth", "token": "buzilgan"})
+        self.assertEqual((await communicator.receive_json_from())["type"], "auth_failed")
+        self.assertEqual((await self._ping(communicator))["type"], "pong")
+        await communicator.disconnect()
+
+    async def test_subscribed_carries_server_time(self):
+        """Panel uzilish oralig'ini SERVER soatida hisoblaydi (`live-events/?since=`)."""
+        communicator = await self._open(self.proctor)
+        await communicator.send_json_to({"action": "subscribe", "zones": [self.zone.pk]})
+        message = await communicator.receive_json_from()
+        self.assertEqual(message["type"], "subscribed")
+        self.assertTrue(message["server_time"])
+        await communicator.disconnect()
+
+    async def test_deactivated_user_is_disconnected(self):
+        from asgiref.sync import sync_to_async
+
+        with mock.patch("apps.proctoring.consumers.REVALIDATE_EVERY_S", 0):
+            communicator = await self._open(self.proctor)
+            await sync_to_async(
+                type(self.proctor).objects.filter(pk=self.proctor.pk).update
+            )(is_active=False)
+            await self._expect_close(communicator, CLOSE_UNAUTHORIZED)
+
+    async def test_revoked_permission_is_disconnected(self):
+        from asgiref.sync import sync_to_async
+
+        with mock.patch("apps.proctoring.consumers.REVALIDATE_EVERY_S", 0):
+            communicator = await self._open(self.proctor)
+            await sync_to_async(self.proctor.role.permissions.clear)()
+            await self._expect_close(communicator, CLOSE_FORBIDDEN)
 
     async def test_resubscribe_does_not_duplicate_groups(self):
         """Panel zonalar o'zgarganda qayta obuna bo'ladi — ro'yxat o'smasligi kerak."""

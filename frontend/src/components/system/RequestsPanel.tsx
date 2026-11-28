@@ -29,15 +29,25 @@ const METHOD_COLOR: Record<string, 'primary' | 'success' | 'warning' | 'error' |
 
 function WindowCard({ label, data, thresholds }: { label: string; data: ApiRecord; thresholds: ApiRecord }) {
   const enough = (data.count || 0) >= 50
-  const level: Level = enough
-    ? worst(levelOf(thresholds, 'http_5xx_pct', data.error_pct), levelOf(thresholds, 'http_p95_ms', data.p95_ms))
-    : 'unknown'
+  // p95 — faqat vaqti hisobga olingan so'rovlardan (server `latency_count`;
+  // parol tekshiruvi marshrutlari kirmaydi), chegara ham shular soni.
+  const timedEnough = (data.latency_count ?? data.count ?? 0) >= 50
+  const p95Level = timedEnough ? levelOf(thresholds, 'http_p95_ms', data.p95_ms) : undefined
+  const level: Level = worst(
+    enough ? levelOf(thresholds, 'http_5xx_pct', data.error_pct) : 'unknown',
+    p95Level ?? 'unknown',
+  )
   return (
     <SectionCard icon={SpeedIcon} title={label} subtitle={`${num(data.count)} so‘rov`} level={level}>
       <MetricGrid min={110}>
         <Metric label="so‘rov/s" value={num(data.rps, data.rps < 1 ? 2 : 1)} />
         <Metric label="p50" value={ms(data.p50_ms)} />
-        <Metric label="p95" value={ms(data.p95_ms)} level={enough ? levelOf(thresholds, 'http_p95_ms', data.p95_ms) : undefined} />
+        <Metric
+          label="p95"
+          value={ms(data.p95_ms)}
+          level={p95Level}
+          tooltip="Parol tekshiruvi (login, chiqish paroli) kirmaydi — u ataylab sekin; vaqti «Marshrutlar» jadvalida"
+        />
         <Metric label="p99" value={ms(data.p99_ms)} />
         <Metric
           label="5xx"
@@ -253,7 +263,7 @@ export default function RequestsPanel({ status }: { status: ApiRecord }) {
           <Card sx={{ p: { xs: 2, sm: 2.5 }, height: '100%' }}>
             <Typography variant="subtitle2" fontWeight={650}>Javob vaqti taqsimoti (1 soat)</Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-              Sariq/qizil ustunlar — SLO (p95 &lt; 500 ms) dan sekin so‘rovlar
+              Sariq/qizil ustunlar — SLO (p95 &lt; 500 ms) dan sekin so‘rovlar; parol tekshiruvi kirmaydi
             </Typography>
             <LatencyHistogram data={hour} thresholds={thresholds} />
           </Card>

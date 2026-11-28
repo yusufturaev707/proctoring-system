@@ -29,13 +29,15 @@ from redis.exceptions import RedisError
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from apps.common.exceptions import (
+    ExitRegionMismatch,
     IpNotAllowed,
+    OperatorRegionNotAssigned,
     SessionNotFound,
     TechnicalProblemDisabled,
     TechnicalProblemLimit,
@@ -91,16 +93,51 @@ from apps.proctoring.authentication import (
 )
 from apps.proctoring.models import ExamSession, ProctoringEvent, ScreenshotMeta, TechnicalProblem
 from apps.proctoring.services import camera_check as camera_check_service
+from apps.proctoring.services import commands as command_service
 from apps.proctoring.services import evidence as evidence_service
 from apps.proctoring.services import face_images as face_images_service
 from apps.proctoring.services import ingest, proctoring as proctoring_service
 from apps.proctoring.services import recordings as recordings_service
+from apps.proctoring.services import risk as risk_service
 from apps.proctoring.services import screenshots as screenshot_service
 from apps.proctoring.services import session as session_service
 from apps.proctoring.services import state as session_state
 from apps.proctoring.services.audit import record_audit
 
 logger = logging.getLogger(__name__)
+
+
+class OperatorRegionPermission(BasePermission):
+    """
+    Xodim faqat O'Z viloyati mashinasida ishlaydi (`REQUIRE_OPERATOR_REGION_MATCH`).
+
+    Login'dagi tekshiruv YETMAYDI: JWT mashinaga bog'lanmagan, `X-Device-ID`
+    kredensial emas, JSHSHIR qidiruvi va FaceID esa alohida endpointlar —
+    o'zgartirilgan client handshake'ni chetlab o'tib ularga to'g'ridan-
+    to'g'ri borardi. Shuning uchun HAR sessiyasiz client so'rovi (qoida
+    `devices.services.operator_region_problem`, login va Ctrl+Q bilan bitta).
+    Narxi nol: `DeviceResolution` viloyatni JOIN bilan allaqachon olgan,
+    rol esa `HasRolePermission` da keshlangan.
+
+    OCHIQ IMTIHON (sessiya tokeni) tekshirilmaydi: sessiya faqat shu
+    tekshiruvdan o'tgan FaceID'da yaratiladi, keyin esa administrator
+    qurilmani boshqa viloyatga ko'chirsa ham ketayotgan imtihon uzilmasligi
+    kerak (heartbeat, hodisalar, yakun).
+    """
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return True  # autentifikatsiyani boshqa klass hal qiladi
+        if getattr(request, "exam_session", None) is not None:
+            return True
+        device_services.require_operator_region(
+            user,
+            device=getattr(request, "device", None),
+            ip_address=client_ip(request),
+            where=type(view).__name__,
+        )
+        return True
 
 
 class ClientBaseView(APIView):
@@ -119,7 +156,9 @@ class ClientBaseView(APIView):
     """
 
     authentication_classes = [DeviceResolution, JWTAuthentication]
-    permission_classes = [IsAuthenticated, HasRolePermission]
+    # Tartib: `HasRolePermission` rolni yuklaydi, viloyat tekshiruvi
+    # uni qayta ishlatadi (qo'shimcha so'rovsiz).
+    permission_classes = [IsAuthenticated, HasRolePermission, OperatorRegionPermission]
     required_permission = "client.operate"
 
     @property
@@ -273,6 +312,40 @@ class HandshakeView(ClientBaseView):
                 },
                 request=request,
             )
+        # Kompyuter yozuvidagi IP — mashina aytgan JORIY manzil (DHCP): faqat
+        # juftlik tasdiqlanganda (`sync_computer_ip`). O'zgarish auditda —
+        # "bu IP qayerdan keldi, avval nima edi?" (UUID bog'lash bilan bir xil).
+        ip_change = device_services.sync_computer_ip(
+            computer, reported_ip=data.get("ip_address", ""), machine=machine
+        )
+        if ip_change is not None:
+            record_audit(
+                actor=request.user,
+                action="update",
+                object_type="Computer",
+                object_id=computer.pk,
+                meta={
+                    "ip_address": {"old": ip_change["old"], "new": ip_change["new"]},
+                    "by": "handshake",
+                    "device_id": device.device_id if device else "",
+                },
+                request=request,
+            )
+            if ip_change["taken_from"] is not None:
+                # DHCP manzilni boshqa mashinaga bergan — eski egasidan olindi.
+                record_audit(
+                    actor=request.user,
+                    action="update",
+                    object_type="Computer",
+                    object_id=ip_change["taken_from"].pk,
+                    meta={
+                        "ip_address": {"old": ip_change["new"], "new": ""},
+                        "by": "handshake",
+                        "moved_to_computer": computer.pk,
+                    },
+                    request=request,
+                )
+
         machine["allowed"] = self._machine_allowed(machine)
         if not machine["allowed"]:
             # Audit yozuvi bu yerda YOZILMAYDI va bu ataylab:
@@ -1567,10 +1640,11 @@ class HeartbeatView(SessionRequiredView):
         serializer.is_valid(raise_exception=True)
 
         session = self.session
+        metrics = dict(serializer.validated_data)
+        # Tasdiqlar Redis HOLATIGA yozilmaydi — ular buyruq navbatini tozalaydi.
+        acks = metrics.pop("ack_commands", None) or []
         try:
-            session_state.touch_heartbeat(
-                session.pk, zone_id=session.zone_id, extra=serializer.validated_data
-            )
+            session_state.touch_heartbeat(session.pk, zone_id=session.zone_id, extra=metrics)
             hot = session_state.get_state(session.pk)
         except RedisError:
             # REDIS ISHLAMAYAPTI — tiriklik belgisi DB'ga to'g'ridan-to'g'ri.
@@ -1587,6 +1661,15 @@ class HeartbeatView(SessionRequiredView):
         # bu yerdagi qo'shimcha yuk sezilmaydi. Redis'siz ham ishlaydi.
         device_services.touch_presence(self.device, staff=request.user, in_exam=True)
 
+        # Proktor buyruqlarining KAFOLAT yo'li: WebSocket uzilgan lahzada
+        # yuborilgan ogohlantirish/davom ettirish shu yerda yetadi
+        # (`services/commands.py`). Redis ishlamasa — bo'sh: heartbeat o'zi
+        # to'xtamasligi kerak.
+        try:
+            pending = command_service.pending(session.pk, ack=acks)
+        except RedisError:
+            pending = []
+
         return Response(
             {
                 "server_time": timezone.now(),
@@ -1594,6 +1677,8 @@ class HeartbeatView(SessionRequiredView):
                 "risk_score": int(hot.get("risk", 0) or 0),
                 # Client shu bayroqni ko'rib imtihonni yopadi.
                 "should_stop": session.status in ExamSession.TERMINAL_STATUSES,
+                # Tasdiqlanmagan buyruqlar (`id` bo'yicha, bir marta bajariladi).
+                "commands": pending,
             }
         )
 
@@ -1619,7 +1704,12 @@ class TechnicalProblemReportView(SessionRequiredView):
         with transaction.atomic():
             # Sessiya qatori QULFLANADI: ikki parallel so'rov ikkalasi ham
             # "hali chegaraga yetmagan" sanog'ini ko'rib, chegaradan oshardi.
-            ExamSession.objects.select_for_update().filter(pk=session.pk).first()
+            # Holat ham QULF OSTIDAGI qiymatdan: autentifikatsiyadan keyin
+            # proktor chetlashtirgan bo'lsa, eski nusxani `save()` qilish
+            # `terminated` ni `technical_problem` ga qaytarardi.
+            session.refresh_from_db(from_queryset=ExamSession.objects.select_for_update())
+            if session.status in ExamSession.TERMINAL_STATUSES:
+                raise SessionNotFound("Sessiya yakunlangan")
             used = TechnicalProblem.objects.filter(session=session).count()
             if limit and used >= limit:
                 raise TechnicalProblemLimit(extra={"limit": limit, "used": used})
@@ -1728,21 +1818,9 @@ class ExitVerifyView(ScopeDetailsThrottleMixin, APIView):
 
     @staticmethod
     def _region_id(device, ip_address: str):
-        """
-        Viloyat: avval qurilma zanjiri, keyin server ko'rgan manzil.
-
-        Qurilma ishonchliroq — u serverdagi yozuv bilan bog'langan.
-        Ro'yxatdan o'tmagan mashinada viloyat manba manzili qaysi
-        binoning IP/tarmog'iga tushishidan olinadi (client aytgan
-        qiymat emas — uni o'zgartirib boshqa viloyat parolini tanlash
-        mumkin edi).
-        """
-        zone = getattr(getattr(device, "computer", None), "zone", None)
-        if zone is not None and zone.region_id:
-            return zone.region_id
-
-        zone = device_services.resolve_zone_by_ip(ip_address)
-        return zone.region_id if zone is not None else None
+        """Mashina viloyati — `devices.services.machine_region` (qoida bitta)."""
+        region = device_services.machine_region(device, ip_address)
+        return region.pk if region is not None else None
 
     @extend_schema(request=ExitVerifySerializer, responses={200: None})
     def post(self, request):
@@ -1753,14 +1831,27 @@ class ExitVerifyView(ScopeDetailsThrottleMixin, APIView):
 
         device = self._device(request)
         user = request.user if request.user.is_authenticated else None
+        ip_address = client_ip(request)
 
-        # 1. Xodimning o'z paroli.
-        if user is not None and user.check_password(password):
+        # 1. Xodimning o'z paroli — faqat O'Z viloyati mashinasida (login
+        #    bilan bitta qoida). Boshqa viloyatda u kalit emas: JWT
+        #    mashinaga bog'lanmagan, ya'ni boshqa joyda olingan token bilan
+        #    begona viloyat mashinasini yopish mumkin bo'lardi. Unda
+        #    mashina viloyatining chiqish paroli qoladi (2-qadam).
+        staff_password_ok = user is not None and user.check_password(password)
+        region_error = (
+            device_services.operator_region_error(
+                user, device=device, ip_address=ip_address, where="exit", log_soft=True
+            )
+            if staff_password_ok
+            else None
+        )
+        if staff_password_ok and region_error is None:
             self._forgive(request)
             return self._allow(request, device, method="staff", user=user, purpose=purpose)
 
         # 2. Viloyatning chiqish paroli.
-        region_id = self._region_id(device, client_ip(request))
+        region_id = self._region_id(device, ip_address)
         row = controls_services.verify_exit_password(password, region_id=region_id)
         if row is not None:
             self._forgive(request)
@@ -1801,6 +1892,22 @@ class ExitVerifyView(ScopeDetailsThrottleMixin, APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
+
+        if region_error is not None:
+            # Parol TO'G'RI, lekin hisob boshqa viloyatniki: "parol noto'g'ri"
+            # deyilsa operator o'z parolini qayta-qayta terardi. Kim
+            # ekanini JWT allaqachon aytgan — bu javob parol haqida yangi
+            # narsa oshkor qilmaydi. Urinish chegaradan qaytariladi:
+            # chegara parol TAXMINIGA qarshi, bu esa taxmin emas (xato
+            # parol baribir sanaladi — bu tarmoqqa faqat to'g'ri parol
+            # bilan tushiladi).
+            self._forgive(request)
+            if isinstance(region_error, OperatorRegionNotAssigned):
+                raise ExitRegionMismatch(
+                    "Hisobingizga viloyat biriktirilmagan. Bu kompyuterdan chiqish "
+                    "uchun shu viloyatning chiqish parolini kiriting."
+                )
+            raise ExitRegionMismatch(extra=region_error.extra)
 
         logger.warning(
             "Chiqish paroli noto'g'ri: user=%s device=%s viloyat=%s",
@@ -1917,7 +2024,10 @@ class SessionStateView(SessionRequiredView):
                 "public_id": str(session.public_id),
                 "status": session.status,
                 "started_at": session.started_at,
-                "risk_score": int(hot.get("risk", session.risk_score) or 0),
+                # Pasayish bilan — panel va bayonnoma bilan bir xil qiymat.
+                "risk_score": risk_service.current_for_session(
+                    session, hot, fallback=session.risk_score
+                ),
                 "face_fail_count": int(hot.get("face_fails", 0) or 0),
                 "config": controls_services.get_client_config(session.exam),
                 "should_stop": session.status in ExamSession.TERMINAL_STATUSES,

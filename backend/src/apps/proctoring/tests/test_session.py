@@ -14,6 +14,7 @@ Diqqat markazidagi uch qoida:
   3. **Bitta talabgor = bitta faol sessiya**, atomik Redis qulfi bilan.
 """
 
+import time
 from datetime import timedelta
 
 from django.conf import settings
@@ -31,6 +32,7 @@ from apps.common.exceptions import (
 from apps.common.tests.utils import RedisStateMixin
 from apps.common.utils.crypto import hash_token
 from apps.proctoring.models import ExamSession, FaceVerificationLog, ProctoringEvent
+from apps.proctoring.services import risk as risk_service
 from apps.proctoring.services import session as session_service
 from apps.proctoring.services import state as session_state
 from apps.proctoring.tests import factories
@@ -308,6 +310,52 @@ class InitialFaceTests(SessionFlowTestCase):
         self.assertEqual(second.attempt_no, 2)
         self.assertEqual(second.device_id, first.device_id)
 
+    def _verify_failing_after_lock(self, device=None):
+        """Sessiya qatori yozilgach kadr qatori yiqiladi (qulf allaqachon olingan)."""
+        from unittest import mock
+
+        result = self._lookup(device=device or self.device)
+        with mock.patch.object(
+            FaceVerificationLog.objects, "create", side_effect=RuntimeError("disk")
+        ), self.assertRaises(RuntimeError):
+            session_service.verify_initial_face(
+                challenge=result["challenge"], embedding=[0.1] * 512, score=None,
+                faces_detected=1, device=device or self.device,
+                computer=(device or self.device).computer,
+            )
+
+    def test_failed_session_creation_releases_the_new_lock(self):
+        """
+        Yiqilgan yaratish talabgorni boshqa kompyuterdan TO'SMAYDI.
+
+        Qulf Redis'da va tranzaksiya bilan qaytmaydi: ilgari sessiya qatori
+        qaytgani holda qulf token muddati turardi va operator talabgorni
+        boshqa stolga o'tkaza olmasdi (`SessionAlreadyActive`).
+        """
+        self._verify_failing_after_lock()
+
+        self.assertFalse(ExamSession.objects.exists())
+        other = factories.make_device()
+        session = self._make_session(device=other)
+        self.assertEqual(session.device_id, other.pk)
+
+    def test_failed_retry_keeps_the_open_sessions_lock(self):
+        """
+        Avvaldan shu qurilmada bo'lgan qulf QAYTARILMAYDI.
+
+        U hali ochiq oldingi sessiyaniki: tranzaksiya qaytgani uchun
+        sessiya almashtirilmadi va qulfsiz qolsa, talabgor boshqa
+        kompyuterda ikkinchi sessiya ocha olardi.
+        """
+        first = self._make_session()
+        self._verify_failing_after_lock()
+
+        first.refresh_from_db()
+        self.assertNotIn(first.status, ExamSession.TERMINAL_STATUSES)
+        self.assertIsNone(
+            session_state.lock_candidate(first.pinfl, self.exam.pk, "dev:boshqa")
+        )
+
     def test_active_session_on_another_device_is_rejected_at_lookup(self):
         """
         Ikkinchi to'siq qulfdan OLDIN ishlaydi.
@@ -549,6 +597,46 @@ class SessionTokenTests(SessionFlowTestCase):
         self.assertEqual(session.token_hash, hash_token(raw))
         self.assertIsNotNone(session_state.resolve_session_token(hash_token(raw)))
 
+    def test_database_fallback_restores_only_the_remaining_ttl(self):
+        """
+        Redis qaytgach kesh yozuvi tokenning QOLGAN muddati bilan tiklanadi.
+
+        Ilgari to'liq `SESSION_TOKEN_TTL` qo'yilardi va uzilishdan keyin
+        token mo'ljallanganidan soatlab uzoq yashardi.
+        """
+        from apps.common.redis_client import get_redis
+        from apps.proctoring.authentication import SessionTokenAuthentication
+
+        session = self._make_session()
+        digest = hash_token(session_service.issue_session_token(session))
+        ExamSession.objects.filter(pk=session.pk).update(
+            token_expires_at=timezone.now() + timedelta(minutes=10)
+        )
+        session_state.revoke_session_token(digest)  # kesh yo'qolgan
+
+        self.assertIsNotNone(SessionTokenAuthentication._from_database(digest))
+
+        ttl = get_redis().ttl(session_state.token_key(digest))
+        self.assertGreater(ttl, 0)
+        self.assertLessEqual(ttl, 600)
+
+    def test_redis_path_honours_the_database_expiry(self):
+        from django.test import RequestFactory
+
+        from apps.proctoring.authentication import SessionTokenAuthentication
+
+        session = self._make_session()
+        raw = session_service.issue_session_token(session)
+        ExamSession.objects.filter(pk=session.pk).update(
+            token_expires_at=timezone.now() - timedelta(seconds=1)
+        )
+        self.assertIsNotNone(session_state.resolve_session_token(hash_token(raw)))
+
+        request = RequestFactory().get("/", HTTP_X_PROCTORING_SESSION=raw)
+        request.device = None
+        with self.assertRaises(SessionNotFound):
+            SessionTokenAuthentication().authenticate(request)
+
     def test_token_is_revoked_on_terminate(self):
         """
         Chetlashtirish DARHOL kuchga kiradi.
@@ -600,7 +688,10 @@ class SessionTokenTests(SessionFlowTestCase):
     def test_finish_flushes_hot_counters_into_the_row(self):
         session = self._make_session()
         session_state.increment(session.pk, "events", 7)
-        session_state.bump_risk(session.pk, 33)
+        risk_service.apply(
+            session_id=session.pk, event_type="rdp_detected",
+            config=risk_service.resolve_config(None), weight=33,
+        )
 
         session_service.finish_session(session)
 
@@ -611,10 +702,112 @@ class SessionTokenTests(SessionFlowTestCase):
 
     def test_risk_score_is_capped_at_100(self):
         session = self._make_session()
-        session_state.bump_risk(session.pk, 500)
+        risk_service.apply(
+            session_id=session.pk, event_type="rdp_detected",
+            config=risk_service.resolve_config(None), weight=500,
+        )
         session_service.finish_session(session)
         session.refresh_from_db()
         self.assertEqual(session.risk_score, 100)
+
+    def test_finish_writes_the_decayed_score(self):
+        """
+        Yakunda bayonnomaga PASAYGAN ball yoziladi.
+
+        Ilgari Redis'dagi xom qiymat yozilardi: imtihon davomida 0
+        ko'rsatilgan sessiya (60 ball 30 daqiqa oldin, 5/daq pasayish)
+        yakunda 60 bilan qolardi.
+        """
+        session = self._make_session()
+        config = risk_service.resolve_config(None)
+        risk_service.apply(
+            session_id=session.pk, event_type="rdp_detected", config=config,
+            weight=60, now=time.time() - 30 * 60,
+        )
+        self.assertEqual(risk_service.current(session_id=session.pk, config=config), 0)
+
+        session_service.finish_session(session)
+
+        session.refresh_from_db()
+        self.assertEqual(session.risk_score, 0)
+
+
+class ClosingRaceTests(SessionFlowTestCase):
+    """
+    Yakunlovchi yo'llar ESKI nusxa bilan yakunlangan sessiyani bosmaydi.
+
+    `session` so'rov boshida (autentifikatsiyada) olinadi; shu orada
+    boshqa yo'l (proktor, `close_stale_sessions`, client) uni yakunlagan
+    bo'lishi mumkin. Har test ikkinchi yo'lni eski nusxa bilan chaqiradi.
+    """
+
+    def _stale_copy(self, session):
+        return ExamSession.objects.get(pk=session.pk)
+
+    def test_late_finish_keeps_the_termination(self):
+        session = self._make_session()
+        client_copy = self._stale_copy(session)
+        session_service.terminate_session(
+            self._stale_copy(session), actor=self.operator, reason="telefon"
+        )
+
+        result = session_service.finish_session(client_copy, completed=True)
+
+        session.refresh_from_db()
+        self.assertEqual(session.status, ExamSession.Status.TERMINATED)
+        self.assertEqual(session.termination_reason, "telefon")
+        # Qaytgan obyekt ham haqiqiy holatni aytadi (client javobi shundan).
+        self.assertEqual(result.status, ExamSession.Status.TERMINATED)
+
+    def test_late_terminate_keeps_the_finish(self):
+        session = self._make_session()
+        panel_copy = self._stale_copy(session)
+        session_service.finish_session(self._stale_copy(session), completed=True)
+
+        session_service.terminate_session(panel_copy, actor=self.operator, reason="kech")
+
+        session.refresh_from_db()
+        self.assertEqual(session.status, ExamSession.Status.FINISHED)
+        self.assertIsNone(session.terminated_by_id)
+        self.assertFalse(
+            ProctoringEvent.objects.filter(
+                session=session, type=ProctoringEvent.Type.SESSION_TERMINATED
+            ).exists()
+        )
+
+    def test_expire_does_not_reopen_a_finished_session(self):
+        session = self._make_session()
+        stale = self._stale_copy(session)
+        session_service.finish_session(self._stale_copy(session), completed=True)
+
+        session_service.expire_session(stale)
+
+        session.refresh_from_db()
+        self.assertEqual(session.status, ExamSession.Status.FINISHED)
+
+    def test_exam_access_does_not_revive_a_terminated_session(self):
+        """
+        `ready` -> `in_progress` o'tishi chetlashtirishni bekor qilmaydi.
+
+        Qilsa, tokenning DB yo'li (`_from_database`) yana qabul qilardi va
+        chetlashtirilgan talabgor imtihonni davom ettirardi.
+        """
+        session = self._make_session()
+        session_service.confirm_identity(
+            session, actor=self.operator, document_type="passport", document_number="AA1"
+        )
+        client_copy = self._stale_copy(session)
+        self.assertEqual(client_copy.status, ExamSession.Status.READY)
+        session_service.terminate_session(
+            self._stale_copy(session), actor=self.operator, reason="telefon"
+        )
+
+        with self.assertRaises(SessionNotFound):
+            session_service.issue_exam_access(client_copy)
+
+        session.refresh_from_db()
+        self.assertEqual(session.status, ExamSession.Status.TERMINATED)
+        self.assertIsNone(session.started_at)
 
 
 class EntryFaceFailureTests(SessionFlowTestCase):
@@ -740,6 +933,23 @@ class PeriodicFaceTests(SessionFlowTestCase):
             ProctoringEvent.objects.filter(
                 type=ProctoringEvent.Type.FACE_MISMATCH
             ).exists()
+        )
+
+    def test_mismatch_adds_risk_once_through_the_event(self):
+        """
+        Ball FAQAT hodisa orqali: bitta og'irlik, tarkibda ham shu.
+
+        Ilgari `bump_risk(8)` ham qo'shilardi — ball ikki marta sanalar
+        va `risk_breakdown` dagi yig'indidan katta chiqardi.
+        """
+        self._verify(self.threshold - 30)
+
+        weight = risk_service.weight_for(ProctoringEvent.Type.FACE_MISMATCH)
+        config = risk_service.resolve_config(self.config.get("proctoring"))
+        self.assertEqual(risk_service.current(session_id=self.session.pk, config=config), weight)
+        self.assertEqual(
+            risk_service.breakdown(self.session.pk),
+            {ProctoringEvent.Type.FACE_MISMATCH: weight},
         )
 
     def test_passed_since_last_resets_the_counter(self):

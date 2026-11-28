@@ -431,8 +431,10 @@ def close_stale_sessions():
         if session.pk in alive:
             continue
         try:
-            expire_session(session)
-            closed += 1
+            # Nomzod tanlangandan keyin client o'zi yakunlagan bo'lishi
+            # mumkin — `expire_session` uni qulf ostida o'tkazib yuboradi.
+            if expire_session(session).status == ExamSession.Status.EXPIRED:
+                closed += 1
         except Exception as exc:
             logger.error("Sessiyani yopishda xato (%s): %s", session.pk, exc)
 

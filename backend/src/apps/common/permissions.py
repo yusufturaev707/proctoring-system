@@ -25,9 +25,12 @@ class HasRegionAssignment(BasePermission):
     Admin yuzasida: viloyat darajasidagi xodimga viloyat biriktirilgan.
 
     Faqat ADMIN yuzasiga qo'yiladi (`PermissionRequiredMixin`, dashboard,
-    WebSocket monitor) — desktop client'ning ruxsat zanjiri alohida:
-    operator hisobidagi tuzatilmagan maydon imtihon kuni butun binoni
-    to'xtatib qo'ymasligi kerak.
+    WebSocket monitor). Desktop client'da xuddi shu holat (kod ham bir xil)
+    — `devices.services.operator_region_problem` (`client_views.
+    OperatorRegionPermission`, login): u yerda mashina viloyati bilan birga
+    tekshiriladi va `REQUIRE_OPERATOR_REGION_MATCH=false` bilan
+    yumshatiladi — operator hisobidagi tuzatilmagan maydon imtihon kuni
+    butun binoni to'xtatib qo'ymasligi uchun zaxira yo'l.
 
     `code` frontendga ochiq sabab beradi: panel oddiy "ruxsat yo'q"
     o'rniga "hisobingizga viloyat biriktirilmagan" ekranini ko'rsatadi.

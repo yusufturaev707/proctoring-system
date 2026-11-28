@@ -104,10 +104,6 @@ def zone_group(zone_id: int | None) -> str:
     return f"zone.{zone_id or 0}"
 
 
-def region_group(region_id: int | None) -> str:
-    return f"region.{region_id or 0}"
-
-
 def session_group(session_id: int) -> str:
     return f"session.{session_id}"
 
@@ -143,17 +139,27 @@ def broadcast_session_update(session, **fields) -> None:
     )
 
 
-def send_client_command(*, session_id: int, command: str, payload: dict | None = None) -> None:
+def send_client_command(*, session_id: int, command: str, payload: dict | None = None) -> int | None:
     """
     Client'ga buyruq (ogohlantirish, chetlashtirish, davom ettirish).
 
     Aynan shu ikki tomonlama kanal sababli client uchun WebSocket kerak
     (SSE emas): proktor talabgorning ekraniga real vaqtda ta'sir qila
     olishi kerak.
+
+    Buyruq AVVAL navbatga qo'yiladi (`services/commands.py`), keyin
+    WebSocket'ga o'sha `id` bilan ketadi: kanal shu lahzada uzilgan bo'lsa,
+    client uni keyingi heartbeat'da oladi va `id` bo'yicha bir marta
+    bajaradi. Qaytadi — `id` (`None`: navbatga qo'yilmadi).
     """
-    _send(
-        session_group(session_id),
-        {"type": "client.command", "payload": {"command": command, **(payload or {})}},
-    )
+    from apps.proctoring.services import commands
+
+    payload = dict(payload or {})
+    command_id = commands.enqueue(session_id, command, payload)
+    message = {"command": command, **payload}
+    if command_id is not None:
+        message["id"] = command_id
+    _send(session_group(session_id), {"type": "client.command", "payload": message})
+    return command_id
 
 

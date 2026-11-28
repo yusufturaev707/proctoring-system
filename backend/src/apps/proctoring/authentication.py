@@ -178,6 +178,10 @@ class SessionTokenAuthentication(_BearerHeaderMixin, BaseAuthentication):
             raise SessionNotFound()
         if session.status in ExamSession.TERMINAL_STATUSES:
             raise SessionNotFound("Sessiya yakunlangan")
+        # Muddat Redis yo'lida ham DB'dan: kesh yozuvining TTL'i yagona
+        # kafolat bo'lmasin (kesh qayta tiklanganda u uzayib ketgan).
+        if session.token_expires_at is not None and session.token_expires_at <= timezone.now():
+            raise SessionNotFound("Sessiya tokeni muddati tugagan")
 
         # Token boshqa qurilmadan kelgan bo'lsa — rad etiladi.
         device = getattr(request, "device", None)
@@ -193,13 +197,21 @@ class SessionTokenAuthentication(_BearerHeaderMixin, BaseAuthentication):
 
     @staticmethod
     def _from_database(digest: str) -> ExamSession | None:
-        """Redis tushgan bo'lsa — DB'dan tiklaymiz."""
+        """
+        Redis tushgan bo'lsa — DB'dan tiklaymiz.
+
+        Kesh yozuvi tokenning QOLGAN muddati bilan qayta yoziladi. Ilgari
+        to'liq `SESSION_TOKEN_TTL` qo'yilardi: Redis uzilishidan keyin
+        token mo'ljallanganidan shuncha uzoq yashardi.
+        """
+        now = timezone.now()
         session = (
             ExamSession.objects.select_related("exam", "computer", "zone", "device")
-            .filter(token_hash=digest, token_expires_at__gt=timezone.now())
+            .filter(token_hash=digest, token_expires_at__gt=now)
             .first()
         )
         if session is not None:
+            remaining = int((session.token_expires_at - now).total_seconds())
             try:
                 session_state.store_session_token(
                     token_hash=digest,
@@ -211,6 +223,7 @@ class SessionTokenAuthentication(_BearerHeaderMixin, BaseAuthentication):
                         "zone_id": session.zone_id,
                         "status": session.status,
                     },
+                    ttl=max(1, remaining),
                 )
             except RedisError as exc:
                 # Keshni tiklash — qulaylik: Redis qaytgach keyingi so'rov

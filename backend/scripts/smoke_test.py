@@ -247,6 +247,11 @@ operator, _ = User.objects.get_or_create(
 )
 operator.set_password("SmokeOp!2026")
 operator.role = Role.objects.filter(name="Operator").first()
+# Operator roli viloyat darajasida: client'da faqat O'Z viloyati
+# mashinasida ishlaydi (`REQUIRE_OPERATOR_REGION_MATCH`), viloyatsiz
+# hisob esa hech qayerda (`region_not_assigned`). Test kompyuteri
+# `zone` binosida — operator o'sha viloyatniki.
+operator.region = zone.region
 operator.save()
 
 resp = client.post(
@@ -260,6 +265,32 @@ check("operator login 200", resp.status_code == 200, f"{resp.status_code} {op_da
 # Tashqi IP'ni SERVER aniqlaydi: manba manzili ro'yxatdagi aniq IP yozuvi.
 device.refresh_from_db()
 check("tashqi IP login'da yozildi", device.public_ip == SMOKE_IP, str(device.public_ip))
+
+# Boshqa viloyat operatori bu mashinaga KIRMAYDI (`REQUIRE_OPERATOR_REGION_MATCH`).
+_away_region = Region.objects.exclude(pk=zone.region_id).first()
+if _away_region is not None and settings.PROCTORING.get("REQUIRE_OPERATOR_REGION_MATCH", True):
+    stranger, _ = User.objects.get_or_create(
+        username="smoke_stranger", defaults={"is_active": True}
+    )
+    stranger.set_password("SmokeSt!2026")
+    stranger.role = operator.role
+    stranger.region = _away_region
+    stranger.save()
+    resp = client.post(
+        "/api/v1/auth/login/",
+        data=json.dumps({"username": "smoke_stranger", "password": "SmokeSt!2026"}),
+        content_type="application/json",
+        HTTP_X_DEVICE_ID=device.device_id,
+    )
+    _err = body(resp).get("error") or {}
+    check("boshqa viloyat operatori rad etildi (region_mismatch)",
+          resp.status_code == 403 and _err.get("code") == "region_mismatch",
+          f"{resp.status_code} {_err}")
+    check("xatoda ikkala viloyat nomi",
+          (_err.get("details") or {}).get("machine_region") == zone.region.name,
+          str(_err.get("details")))
+else:
+    print("  [SKIP] boshqa viloyat yo'q yoki REQUIRE_OPERATOR_REGION_MATCH=false")
 op_access = op_data.get("data", {}).get("access", "")
 op_perms = op_data.get("data", {}).get("user", {}).get("permissions", [])
 check("client.operate ruxsati bor", "client.operate" in op_perms, str(op_perms))
@@ -285,6 +316,39 @@ data = body(resp)
 check("handshake 200", resp.status_code == 200, f"{resp.status_code} {data}")
 check("config keldi", "config" in data.get("data", {}))
 
+# Kompyuter IP'si — mashina handshake'da aytgan JORIY LAN manzil
+# (`devices.services.sync_computer_ip`). Manzil binoda BAND BO'LMAGANI
+# tanlanadi: bandini olish (DHCP qoidasi) dev bazasidagi boshqa kompyuterni
+# o'zgartirardi.
+_zone_ips = set(Computer.objects.alive().filter(zone=zone).values_list("ip_address", flat=True))
+SMOKE_LAN_IP = next(
+    f"10.255.255.{n}" for n in range(253, 199, -1) if f"10.255.255.{n}" not in _zone_ips
+)
+resp = client.post("/api/v1/client/handshake/",
+                   data=json.dumps({"app_version": "1.0.0", **MACHINE, "ip_address": SMOKE_LAN_IP}),
+                   content_type="application/json", **signed("/api/v1/client/handshake/"))
+computer.refresh_from_db()
+check("kompyuter IP'si mashina aytgan manzilga yangilandi",
+      resp.status_code == 200 and computer.ip_address == SMOKE_LAN_IP,
+      f"{resp.status_code} {computer.ip_address}")
+check("IP o'zgarishi auditda (eski -> yangi)",
+      AuditLog.objects.filter(action="update", object_type="Computer",
+                              object_id=str(computer.pk),
+                              meta__ip_address__new=SMOKE_LAN_IP).exists())
+# Juftlik mos emas (boshqa MAC) — boshqa mashinaning manzili: yozilmaydi.
+client.post("/api/v1/client/handshake/",
+            data=json.dumps({"app_version": "1.0.0", **MACHINE,
+                             "mac_address": "AA:00:00:00:00:99", "ip_address": "10.255.255.199"}),
+            content_type="application/json", **signed("/api/v1/client/handshake/"))
+computer.refresh_from_db()
+check("juftlik mos bo'lmasa IP yozilmadi", computer.ip_address == SMOKE_LAN_IP,
+      str(computer.ip_address))
+# Qurilmadagi "mashina aytgan" qiymatlar to'g'ri juftlikka qaytadi —
+# aks holda `audit_machine_identity` SMOKE kompyuterini MAC farqi bilan ko'rsatardi.
+client.post("/api/v1/client/handshake/",
+            data=json.dumps({"app_version": "1.0.0", **MACHINE, "ip_address": SMOKE_LAN_IP}),
+            content_type="application/json", **signed("/api/v1/client/handshake/"))
+
 # JWT'siz so'rov rad etilishi kerak
 resp = client.post("/api/v1/client/handshake/", data="{}", content_type="application/json",
                    HTTP_X_DEVICE_ID=device.device_id)
@@ -295,10 +359,17 @@ check("JWT'siz so'rov rad etildi", resp.status_code == 401, str(resp.status_code
 noop, _ = User.objects.get_or_create(username="smoke_watcher", defaults={"is_active": True})
 noop.set_password("SmokeW!2026")
 noop.role = Role.objects.filter(name="Kuzatuvchi").first()
+# Kuzatuvchi — viloyat roli: viloyatsiz hisob client'ga umuman kirmaydi
+# (`region_not_assigned`). Bu yerda tekshiriladigan narsa boshqa — login
+# o'tgan, lekin `client.operate` yo'q xodim — shuning uchun o'z viloyati.
+noop.region = zone.region
 noop.save()
-w_access = body(client.post("/api/v1/auth/login/",
+w_login = client.post("/api/v1/auth/login/",
     data=json.dumps({"username": "smoke_watcher", "password": "SmokeW!2026"}),
-    content_type="application/json")).get("data", {}).get("access", "")
+    content_type="application/json")
+check("kuzatuvchi login 200", w_login.status_code == 200,
+      f"{w_login.status_code} {body(w_login)}")
+w_access = (body(w_login).get("data") or {}).get("access", "")
 resp = client.post("/api/v1/client/handshake/", data="{}", content_type="application/json",
                    HTTP_X_DEVICE_ID=device.device_id,
                    HTTP_AUTHORIZATION=f"Bearer {w_access}")

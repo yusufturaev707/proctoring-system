@@ -548,6 +548,28 @@ PROCTORING = {
         "REQUIRE_MACHINE_MATCH", env_bool("REQUIRE_MAC_MATCH", True)
     ),
 
+    # --- Operator viloyati = mashina viloyati ---
+    # `true` (standart): viloyat darajasidagi xodim desktop client'da faqat
+    # O'Z viloyati mashinalarida ishlaydi (login, handshake, JSHSHIR
+    # qidiruvi, FaceID — sessiyasiz har client so'rovi; Ctrl+Q dagi o'z
+    # paroli ham). Respublika roli va superuser — hamma joyda; viloyati
+    # biriktirilmagan viloyat roli — hech qayerda. Ochiq imtihon
+    # (sessiya tokeni) tekshirilmaydi — ketayotgan imtihon uzilmaydi.
+    # Qoida: `devices.services.operator_region_problem`.
+    #
+    # `false` — avvalgi xulq: rad etilmaydi, faqat `client_access.log` ga
+    # "VILOYAT MOS EMAS ... O'TKAZILDI" yoziladi (login va Ctrl+Q da).
+    # Joriy qilishda production'da boshqa viloyat hisobi bilan ishlayotgan
+    # mashina bor-yo'qligi noma'lum bo'lsa — bir kun `false`, log'ni
+    # ko'rib, keyin `true`: aks holda imtihon kuni butun bino to'xtardi.
+    #
+    # Himoya IP bog'lanishi kuchida: viloyatni mashina beradi, mashinani
+    # (`X-Device-ID` kredensial emas) server ko'rgan IP tasdiqlaydi
+    # (`is_ip_allowed(ip, zone)`). `AllowedPublicIp` da binoga
+    # bog'lanmagan yozuv yoki ikki viloyatni qamraydigan tarmoq bu
+    # zanjirni bo'shatadi.
+    "REQUIRE_OPERATOR_REGION_MATCH": env_bool("REQUIRE_OPERATOR_REGION_MATCH", True),
+
     # --- Avtomatik inventarizatsiya ---
     # `true` bo'lsa, ro'yxatda yo'q kompyuter avtomatik yaratiladi -
     # LEKIN faqat so'rov kelgan manzil `AllowedPublicIp` da binoga
@@ -635,30 +657,13 @@ PROCTORING = {
     # istalgan paytda "yozuv" qo'shishga yo'l ochardi.
     "RECORDING_LATE_REGISTER_SECONDS": env_int("RECORDING_LATE_REGISTER_SECONDS", 30 * 60),
 
-    # Tekshiruv chegaralari. Siyosatda (`ProctoringPolicy`) BO'LMAGAN
-    # qiymatlar shu yerda: ular kameraning o'ziga emas, jismoniy
-    # muhitga tegishli va imtihondan imtihonga o'zgarmaydi.
+    # Tekshiruv faqat "kamera ishlaydimi" (`services/camera_check.py`):
+    # sifat/tasvir chegaralari (kechikish, yorug'lik, yuz) yo'q.
     "CAMERA_CHECK": {
         # Suratcha shuncha soniya amal qiladi. Kamera tekshiruvi
         # kun boshida bir marta o'tadi, imtihon esa bir necha soatdan
         # keyin boshlanishi mumkin — shuning uchun oyna keng.
         "SNAPSHOT_TTL": env_int("CAMERA_CHECK_TTL", 4 * 60 * 60),
-        # Kadr kechikishi. Yuqori qiymat kuzatuvni buzmaydi, faqat
-        # hodisa vaqtini siljitadi — shuning uchun OGOHLANTIRISH.
-        "MAX_FRAME_LATENCY_MS": env_int("CAMERA_MAX_LATENCY_MS", 400),
-        # Yuz bbox kengligi. Client'dagi `MIN_FACE_WIDTH_PX` bilan
-        # BIR XIL sabab: ArcFace yuzni 112x112 ga tekislaydi va
-        # kichikroq kadr upscale bo'lib o'xshashlikni pasaytiradi.
-        "MIN_FACE_WIDTH_PX": env_int("CAMERA_MIN_FACE_WIDTH", 110),
-        # O'rtacha yorqinlik (0-255). Chegaradan tashqarida yuz
-        # aniqlanishi keskin yomonlashadi.
-        "MIN_BRIGHTNESS": env_int("CAMERA_MIN_BRIGHTNESS", 45),
-        "MAX_BRIGHTNESS": env_int("CAMERA_MAX_BRIGHTNESS", 215),
-        # Yuzning kadr markazidan chetlashishi (0..1). Burchakni
-        # to'g'ridan-to'g'ri o'lchash uchun bosh holatini baholash
-        # kerak — u AI pipeline'ning ishi va tekshiruv bosqichida
-        # hali ishlamaydi.
-        "MAX_FACE_OFFSET": env_float("CAMERA_MAX_FACE_OFFSET", 0.35),
     },
 }
 

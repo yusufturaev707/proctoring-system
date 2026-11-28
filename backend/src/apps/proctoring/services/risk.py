@@ -30,6 +30,7 @@ import logging
 import time
 
 from django.conf import settings
+from redis.exceptions import WatchError
 
 from apps.common.redis_client import get_redis
 from apps.proctoring.services import state as session_state
@@ -195,6 +196,46 @@ def current_from_state(raw: dict, *, config: dict, now: float | None = None) -> 
     )
 
 
+def config_for_exam(exam) -> dict:
+    """
+    Imtihon siyosatidagi ball sozlamalari (keshlangan `get_client_config`).
+
+    O'qib bo'lmasa standart qiymatlar — ball baribir hisoblanadi
+    (`tasks._policy_for` bilan bir xil yumshoq xulq).
+    """
+    from apps.controls.services import get_client_config
+
+    try:
+        policy = (get_client_config(exam) or {}).get("proctoring")
+    except Exception:
+        logger.warning("Ball sozlamalarini o'qib bo'lmadi: exam=%s",
+                       getattr(exam, "pk", None), exc_info=True)
+        policy = None
+    return resolve_config(policy)
+
+
+def current_for_session(session, state: dict, *, fallback: int = 0,
+                        config: dict | None = None, now: float | None = None) -> int:
+    """
+    Sessiyaning HOZIRGI bali (pasayish bilan) — holat allaqachon o'qilgan.
+
+    Redis'dagi `risk` XOM qiymat: u oxirgi hodisa paytidagi ball, pasayish
+    esa o'qilganda qo'llanadi (`_decayed`). Uni to'g'ridan-to'g'ri olish
+    jonli ro'yxatda va YAKUNDA (bayonnoma) pasaymagan ballni berardi:
+    imtihon davomida 0 ko'ringan sessiya yakunda 60 bilan yozilardi.
+    Ballni o'qiydigan har joy shu funksiyadan o'tadi.
+
+    `state` da ball yo'q (holat yo'qolgan yoki hali hodisa bo'lmagan) —
+    `fallback` (odatda DB'dagi oxirgi qiymat). `config` — chaqiruvchi
+    imtihon bo'yicha keshlagan sozlama (ro'yxatlarda).
+    """
+    if _RISK_FIELD not in (state or {}):
+        return max(0, min(100, int(fallback or 0)))
+    if config is None:
+        config = config_for_exam(session.exam)
+    return max(0, min(100, current_from_state(state, config=config, now=now)))
+
+
 def breakdown(session_id: int) -> dict:
     """`{hodisa_turi: ball}` — ballning tarkibi."""
     try:
@@ -276,37 +317,65 @@ def _acquire_cooldown(session_id: int, event_type: str, seconds: int) -> bool:
         return True
 
 
+#: `_add` optimistik tranzaksiyasining urinishlari soni. To'qnashuv faqat
+#: shu sessiya kaliti o'qish va yozish ORALIG'IDA o'zgarganda bo'ladi
+#: (heartbeat, boshqa hodisa) — amalda bir-ikki qayta urinish.
+_ADD_ATTEMPTS = 10
+
+
 def _add(*, session_id: int, event_type: str, points: int,
          config: dict, now: float | None) -> int:
-    """Pasayishni qo'llab, ballni oshiradi va tarkibini yozadi."""
+    """
+    Pasayishni qo'llab, ballni oshiradi va tarkibini yozadi.
+
+    O'QISH VA YOZISH ATOMIK (`WATCH` + `MULTI`). Ilgari `HMGET` va `HSET`
+    alohida edi: bir vaqtda kelgan ikki xil hodisa (masalan hodisalar
+    batch'i va davriy FaceID) bir xil eski ballni o'qib, bittasining
+    bali izsiz yo'qolardi. Kalit oraliqda o'zgarsa `EXEC` rad etiladi va
+    hisob yangi qiymatdan qaytadan qilinadi. Pasayish formulasi Lua'ga
+    KO'CHIRILMADI — u o'qishda ham ishlatiladi (`current_from_state`) va
+    ikki nusxa yaxlitlashda farq qilib qolardi.
+    """
     now = now or time.time()
     decay_per_min = int(config.get("decay_per_min") or 0)
+    ttl = settings.PROCTORING["SESSION_TOKEN_TTL"]
 
     try:
         client = get_redis()
         key = session_state.state_key(session_id)
-        raw = client.hmget(key, _RISK_FIELD, _RISK_AT_FIELD)
-        previous = int(raw[0] or 0) if raw else 0
-        updated_at = float(raw[1] or 0) if raw and len(raw) > 1 else 0.0
+        for _ in range(_ADD_ATTEMPTS):
+            with client.pipeline() as pipe:
+                try:
+                    pipe.watch(key)
+                    raw = pipe.hmget(key, _RISK_FIELD, _RISK_AT_FIELD)
+                    previous = int(raw[0] or 0) if raw else 0
+                    updated_at = float(raw[1] or 0) if raw and len(raw) > 1 else 0.0
 
-        decayed = _decayed(
-            value=previous, updated_at=updated_at, decay_per_min=decay_per_min, now=now
+                    decayed = _decayed(
+                        value=previous, updated_at=updated_at,
+                        decay_per_min=decay_per_min, now=now,
+                    )
+                    value = max(0, min(100, decayed + points))
+
+                    pipe.multi()
+                    pipe.hset(key, mapping={_RISK_FIELD: value, _RISK_AT_FIELD: int(now)})
+                    pipe.expire(key, ttl)
+                    # Tarkib PASAYMAYDI - u "nima bo'lgan" degan savolga javob
+                    # beradi, "hozir qanchalik xavfli" degan savolga emas.
+                    # Pasaytirilsa, apellyatsiyada "40 ball telefon uchun edi"
+                    # degan da'voni tasdiqlab bo'lmasdi.
+                    pipe.hincrby(breakdown_key(session_id), event_type, points)
+                    pipe.expire(breakdown_key(session_id), ttl)
+                    pipe.sadd(session_state.dirty_set_key(), session_id)
+                    pipe.execute()
+                    return value
+                except WatchError:
+                    continue
+        logger.warning(
+            "Xavf balli %s urinishda yozilmadi (to'qnashuv): session=%s tur=%s",
+            _ADD_ATTEMPTS, session_id, event_type,
         )
-        value = max(0, min(100, decayed + points))
-
-        ttl = settings.PROCTORING["SESSION_TOKEN_TTL"]
-        pipe = client.pipeline()
-        pipe.hset(key, mapping={_RISK_FIELD: value, _RISK_AT_FIELD: int(now)})
-        pipe.expire(key, ttl)
-        # Tarkib PASAYMAYDI - u "nima bo'lgan" degan savolga javob
-        # beradi, "hozir qanchalik xavfli" degan savolga emas.
-        # Pasaytirilsa, apellyatsiyada "40 ball telefon uchun edi"
-        # degan da'voni tasdiqlab bo'lmasdi.
-        pipe.hincrby(breakdown_key(session_id), event_type, points)
-        pipe.expire(breakdown_key(session_id), ttl)
-        pipe.sadd(session_state.dirty_set_key(), session_id)
-        pipe.execute()
-        return value
+        return 0
     except Exception:
         # Redis tushsa ball yo'qoladi, lekin HODISA yo'qolmaydi -
         # u DB'ga yoziladi va bal keyinchalik qayta hisoblanishi

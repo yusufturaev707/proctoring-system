@@ -68,6 +68,49 @@ class AggregatorRedisTests(RedisStateMixin, SimpleTestCase):
         self.assertEqual(routes["GET sessions/"]["count"], 9)
         self.assertEqual(routes["POST client/heartbeat/"]["errors_5xx"], 1)
 
+    def test_password_routes_do_not_count_toward_latency(self):
+        """Login/chiqish paroli ataylab sekin — soni bor, p95 ni ko'tarmaydi."""
+        aggregator = request_metrics._Aggregator()
+        for _ in range(19):
+            aggregator.record("POST client/heartbeat/", 200, 30)
+        for _ in range(5):
+            aggregator.record("POST auth/login/", 200, 900)
+        aggregator.record("POST client/exit/verify/", 200, 2400)
+        aggregator.flush()
+
+        window = request_metrics.windows(spans=(1,))["1m"]
+        self.assertEqual(window["count"], 25)
+        self.assertEqual(window["latency_count"], 19)
+        self.assertEqual(window["avg_ms"], 30.0)
+        self.assertLess(window["p95_ms"], 50)
+
+        routes = {item["route"]: item for item in request_metrics.routes(5)["routes"]}
+        self.assertEqual(routes["POST auth/login/"]["count"], 5)
+        self.assertGreaterEqual(routes["POST auth/login/"]["p95_ms"], 500)
+
+    def test_slow_regular_route_still_raises_p95(self):
+        aggregator = request_metrics._Aggregator()
+        for _ in range(19):
+            aggregator.record("POST client/heartbeat/", 200, 30)
+        for _ in range(5):
+            aggregator.record("POST client/heartbeat/", 200, 900)
+        aggregator.flush()
+
+        window = request_metrics.windows(spans=(1,))["1m"]
+        self.assertEqual(window["latency_count"], 24)
+        self.assertGreaterEqual(window["p95_ms"], 500)
+
+    def test_bucket_written_before_latency_count_is_read_as_all_timed(self):
+        """Yangilanishgacha yozilgan chelak (`ln` siz) — vaqti barcha so'rovlarniki."""
+        minute = int(time.time() // 60)
+        store.client_or_none().hset(
+            request_metrics.totals_key(minute),
+            mapping={"n": 10, "c2": 10, "us": 10 * 20_000, "h2": 10},
+        )
+        window = request_metrics.windows(spans=(1,))["1m"]
+        self.assertEqual(window["latency_count"], 10)
+        self.assertEqual(window["avg_ms"], 20.0)
+
     def test_buckets_expire(self):
         aggregator = request_metrics._Aggregator()
         aggregator.record("GET x/", 200, 5)
@@ -89,6 +132,29 @@ class MiddlewareTests(TestCase):
         route, status, _duration = recorded[-1]
         self.assertEqual(route, "GET sessions/{pk}/")
         self.assertEqual(status, 401)
+
+    def test_latency_exempt_routes_match_real_urls(self):
+        """
+        Ro'yxat `route_label` shaklida bo'lishi shart: URL o'zgarsa nom
+        jimgina mos kelmay qolar va login yana p95 ni ko'tarardi.
+        """
+        paths = [
+            "/api/v1/auth/login/",
+            "/api/v1/client/exit/verify/",
+            "/api/v1/users/",
+            "/api/v1/users/1/set-password/",
+            "/api/v1/exit-passwords/",
+        ]
+        recorded = []
+        with mock.patch.object(
+            request_metrics.aggregator, "record", side_effect=lambda *args: recorded.append(args),
+        ):
+            for path in paths:
+                APIClient().post(path, {}, format="json")
+        self.assertEqual(
+            {route for route, _status, _duration in recorded},
+            set(request_metrics.LATENCY_EXEMPT_ROUTES),
+        )
 
     def test_redis_failure_does_not_break_request(self):
         with mock.patch.object(store, "client_or_none", side_effect=OSError("redis yo'q")), \

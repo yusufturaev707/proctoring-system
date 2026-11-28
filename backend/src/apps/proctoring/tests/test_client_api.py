@@ -1144,6 +1144,42 @@ class TechnicalProblemReportTests(RedisStateMixin, TestCase):
             self.assertEqual(response.status_code, 201, response.content)
             self.assertIsNone(response.json()["data"]["remaining"])
 
+    def test_termination_during_the_request_is_not_undone(self):
+        """
+        Autentifikatsiyadan KEYIN chetlashtirilgan sessiya qayta ochilmaydi.
+
+        Ilgari qator qulflanardi, lekin holat eski nusxadan yozilardi:
+        `terminated` -> `technical_problem`, ya'ni tokenning DB yo'li uni
+        yana qabul qilib, chetlashtirilgan talabgor davom etardi. Poyga
+        aniq takrorlanadi: proktor siyosat o'qilayotgan lahzada chetlashtiradi.
+        """
+        from unittest import mock
+
+        from apps.proctoring.api.v1 import client_views
+        from apps.proctoring.models import ExamSession, TechnicalProblem
+        from apps.proctoring.services import session as session_service
+
+        real = client_views.controls_services.get_client_config
+        done = []
+
+        def terminate_then_read(exam=None):
+            if not done:
+                done.append(True)
+                session_service.terminate_session(
+                    ExamSession.objects.get(pk=self.session.pk), reason="telefon"
+                )
+            return real(exam)
+
+        with mock.patch.object(
+            client_views.controls_services, "get_client_config", side_effect=terminate_then_read
+        ):
+            response = self._post()
+
+        self.assertEqual(response.status_code, 404, response.content)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.status, ExamSession.Status.TERMINATED)
+        self.assertFalse(TechnicalProblem.objects.filter(session=self.session).exists())
+
     def test_disabled_profile_rejects(self):
         from apps.proctoring.models import TechnicalProblem
 
