@@ -1166,16 +1166,12 @@ def issue_exam_access(session: ExamSession, *, ip_address: str = "") -> dict:
         "delivery": "url",
         "platform_access_until": session.external_access_until,
         "platform_access_seconds_left": remaining,
-        # Allowlist AYNAN OCHILADIGAN havoladan olinadi, `site_url`
+        # Platforma domeni AYNAN OCHILADIGAN havoladan olinadi, `site_url`
         # dan EMAS: `site_url` endi API manzili (`api.test.uz`), test
-        # esa boshqa domenda ochilishi mumkin (`test.uz`). Eski
-        # manbani qoldirish WebView'da butun sahifani bloklardi.
+        # esa boshqa domenda ochilishi mumkin (`test.uz`). Client uni
+        # yuklashni cheklash uchun EMAS (domen filtri yo'q), imtiyozlar
+        # uchun ishlatadi: lokal xizmat `Origin`, kamera/mikrofon, localStorage.
         "allowed_domains": _link_domains(test_link, session.exam),
-        # FAQAT sub-resurslar (rasm, shrift, CSS, media) uchun: savol
-        # rasmlari boshqa serverdan (CDN) keladi. `allowed_domains` ga
-        # QO'SHILMAYDI - aks holda talabgor shu domenga sahifa sifatida
-        # o'tib keta olardi (`apps/exams/domains.py`).
-        "resource_domains": session.exam.get_resource_domains(),
         # `site_header` client'ga BERILMAYDI. U platforma API'sining
         # kredensiali va serverda qoladi: 500 mashinaga tarqalgan
         # token bekor ham qilinmaydi, kuzatilmaydi ham. Platformaga
@@ -1185,12 +1181,12 @@ def issue_exam_access(session: ExamSession, *, ip_address: str = "") -> dict:
 
 def _link_domains(test_link: str, exam) -> list:
     """
-    WebView allowlist'i: test havolasining domeni.
+    Platforma domenlari (`webview_policy.allowed_domains`): test
+    havolasining domeni va imtihon manzili (`site_url`).
 
-    Imtihon manzili (`site_url`) ham qo'shiladi: platforma test
-    sahifasidan o'z API'siga so'rov qilishi mumkin va u bloklansa
-    sahifa yarim ishlagan holda qolardi. Ikkalasi bir xil bo'lsa
-    ro'yxatda bir marta turadi.
+    Client WebView'da domen FILTRI YO'Q - bu ro'yxat yuklashni emas,
+    imtiyozlarni cheklaydi (lokal xizmat `Origin`, kamera/mikrofon,
+    localStorage). Ikkalasi bir xil bo'lsa ro'yxatda bir marta turadi.
     """
     from urllib.parse import urlparse
 

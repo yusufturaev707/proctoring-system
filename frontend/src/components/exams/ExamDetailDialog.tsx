@@ -1,13 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Box, Button, Chip, Skeleton, Stack } from '@mui/material'
+import { Box, Button, Chip, Skeleton } from '@mui/material'
 import SchoolIcon from '@mui/icons-material/SchoolOutlined'
 import EventIcon from '@mui/icons-material/EventOutlined'
 import HistoryIcon from '@mui/icons-material/HistoryOutlined'
 import LinkIcon from '@mui/icons-material/LinkOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
 import TuneIcon from '@mui/icons-material/TuneOutlined'
-import ImageIcon from '@mui/icons-material/ImageOutlined'
 import InfoIcon from '@mui/icons-material/InfoOutlined'
 import GavelIcon from '@mui/icons-material/GavelOutlined'
 import SendIcon from '@mui/icons-material/SendOutlined'
@@ -27,7 +26,7 @@ const RECENT_SCHEDULES = 5
 
 /**
  * Imtihon kartasi: tashqi platforma bilan bog'lanish (tekshiruv API,
- * sarlavha, resurs domenlari), proktorlik profili va oxirgi seanslar.
+ * sarlavha, natija manzillari), proktorlik profili va oxirgi seanslar.
  *
  * Karta "nega ishlamayapti" savoliga birinchi javob beradi: sarlavha
  * sozlanmagan bo'lsa platforma so'rovni 401 bilan qaytaradi va operator
@@ -52,7 +51,6 @@ export default function ExamDetailDialog({ row, onEdit, onClose }: DetailDialogB
   const exam = { ...row, ...(fresh || {}) }
   const schedules: ApiRecord[] = schedulesPage?.results || []
   const schedulesCount = schedulesPage?.count ?? schedules.length
-  const domains: string[] = exam.resource_domains || []
 
   const problems: DetailProblem[] = []
   if (deleted) {
@@ -120,7 +118,6 @@ export default function ExamDetailDialog({ row, onEdit, onClose }: DetailDialogB
           { label: 'Oferta', value: exam.offer_title ? (exam.offer_is_active ? 'Bor' : 'Nofaol') : 'Yo‘q' },
           { label: 'Seanslar', value: schedulesLoading ? undefined : schedulesCount },
           { label: 'Sessiyalar', value: exam.sessions_count ?? 0 },
-          { label: 'Resurs domenlari', value: domains.length },
         ]}
       />
 
@@ -178,18 +175,6 @@ export default function ExamDetailDialog({ row, onEdit, onClose }: DetailDialogB
               hint="Yo‘q — yuborilmaydi"
               mono
               onCopy={copy}
-            />
-            <Field
-              icon={<ImageIcon fontSize="small" />}
-              label="Resurs domenlari (rasm, shrift, CSS)"
-              value={domains.length ? (
-                <Stack direction="row" spacing={0.5} useFlexGap flexWrap="wrap" sx={{ mt: 0.5 }}>
-                  {domains.map((domain) => (
-                    <Chip key={domain} size="small" variant="outlined" label={domain} sx={{ fontFamily: 'monospace' }} />
-                  ))}
-                </Stack>
-              ) : ''}
-              hint="Yo‘q — savol rasmlari faqat test sahifasi domenidan ochiladi"
             />
           </Section>
 

@@ -121,6 +121,8 @@ export default function ProctoringPoliciesPage() {
         no_face_suspicious_s: 5,
         gaze_away_warn_s: 2,
         gaze_away_suspicious_s: 5,
+        enable_left_frame: true,
+        left_frame_s: 3,
         object_min_frames: 5,
         object_min_conf: 0.8,
         object_min_duration_ms: 1200,
@@ -341,6 +343,20 @@ export default function ProctoringPoliciesPage() {
         {
           name: 'gaze_away_suspicious_s', label: 'Nigoh chetda — shubha (s)', type: 'number',
           required: true, min: 1, max: 300, integer: true, colSpan: 3, section: 'Tasdiqlash',
+        },
+        {
+          // «Talabgor kadrdan chiqdi»: faqat etalonga mos (talabgorning o'z)
+          // yuzi kadrning chap/o'ng chetida turganda. O'chirilsa server eski
+          // client yuborgan hodisa va dalilni ham qabul qilmaydi.
+          name: 'enable_left_frame', label: 'Kadrdan chiqish tekshiruvi', type: 'boolean',
+          colSpan: 6, section: 'Tasdiqlash',
+          helperText: 'Talabgor yuzi kadr chetida turibdi — kamera burchagi noqulay xonada o‘chiring',
+        },
+        {
+          name: 'left_frame_s', label: 'Kadr chetida — tasdiq (s)', type: 'number',
+          required: true, min: 1, max: 60, integer: true, colSpan: 6, section: 'Tasdiqlash',
+          hidden: (form) => !form.enable_left_frame,
+          helperText: 'Chetga bir zum engashish hodisa emas',
         },
         {
           name: 'object_min_frames', label: 'Obyekt: min kadr', type: 'number', required: true,

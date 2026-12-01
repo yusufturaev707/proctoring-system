@@ -16,7 +16,7 @@ import CloseIcon from '@mui/icons-material/Close'
 
 import PageHeader from '../components/PageHeader'
 import ConfirmDialog from '../components/ConfirmDialog'
-import { RiskBar, SeverityChip, StatusChip } from '../components/StatusChip'
+import { RiskBar, StatusChip } from '../components/StatusChip'
 import { useUi } from '../context/UiContext'
 import { useAuth } from '../context/AuthContext'
 import { faceLogFile, sessions as sessionsApi } from '../api/endpoints'
@@ -26,6 +26,7 @@ import {
 } from '../utils/labels'
 import { CATEGORY_META, categoryOf } from '../utils/events'
 import ScreenshotGallery from '../components/session/ScreenshotGallery'
+import SessionEvents from '../components/session/SessionEvents'
 import LocalRecordings from '../components/session/LocalRecordings'
 import EvidenceCard from '../components/session/EvidenceCard'
 import { TablePager } from '../components/data/DataTable'
@@ -106,13 +107,8 @@ export default function SessionDetail() {
   // Tab'lar — SAHIFALANGAN (standart 50 ta). Ilgari har biri faqat
   // birinchi sahifani so'rardi va qolgani jimgina ko'rinmasdi.
   // Faqat ochiq tab so'raladi (`enabled`): sessiya sahifasi ochilganda
-  // beshta ro'yxatni birdaniga tortish keraksiz yuk.
-  const events = useCursorPages({
-    key: ['session-events', id],
-    fetchPage: cursorPage((params) => sessionsApi.events(id, params)),
-    enabled: tab === 0,
-  })
-
+  // beshta ro'yxatni birdaniga tortish keraksiz yuk. Hodisalar — o'z
+  // komponentida, filtr bilan (`SessionEvents`; u faqat 0-tab'da chiziladi).
   const faceLogs = useCursorPages({
     key: ['session-face-logs', id],
     fetchPage: cursorPage((params) => sessionsApi.faceLogs(id, params)),
@@ -361,44 +357,10 @@ export default function SessionDetail() {
           <Tab label="Mashinadagi yozuvlar" />
         </Tabs>
 
-        {/* Telefonda jadvallar SIQILMAYDI, suriladi (`minWidth`): siqilganda
-            "Kadrda ikkinchi odam" uch qatorga bo'linib, har qator ~70 px
-            bo'lardi va 100 ta hodisa ekranni o'n marta to'ldirardi. */}
-        {tab === 0 && (
-          <Box sx={{ overflowX: 'auto' }}>
-            <Table size="small" sx={{ minWidth: 640 }}>
-              <TableHead>
-                <TableRow>
-                  <TableCell align="right" width={52}>№</TableCell>
-                  <TableCell>Vaqt</TableCell>
-                  <TableCell>Hodisa</TableCell>
-                  <TableCell>Daraja</TableCell>
-                  <TableCell>Tafsilot</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                <EmptyRow items={events.rows} loading={events.isLoading} colSpan={5} text="Hodisa qayd etilmagan" />
-                {events.rows.map((event, index) => (
-                  <TableRow key={event.id} hover>
-                    <RowNumber index={events.offset + index} id={event.id} />
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatTime(event.occurred_at)}</TableCell>
-                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{EVENT_LABEL[event.type] || event.type_display}</TableCell>
-                    <TableCell><SeverityChip severity={event.severity} label={event.severity_display} /></TableCell>
-                    <TableCell>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                        {Object.keys(event.payload || {}).length
-                          ? JSON.stringify(event.payload)
-                          : '—'}
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            <TabPager list={events} />
-          </Box>
-        )}
+        {/* Hodisalar — tur, turkum va daraja bo'yicha filtr bilan; filtr URL'da. */}
+        {tab === 0 && <SessionEvents sessionId={id} live={isActive} />}
 
+        {/* Telefonda qolgan jadvallar SIQILMAYDI, suriladi (`minWidth`). */}
         {tab === 1 && (
           <Box sx={{ overflowX: 'auto' }}>
             <Table size="small" sx={{ minWidth: 760 }}>
@@ -572,16 +534,22 @@ function RiskBreakdownCard({
             const meta = CATEGORY_META[categoryOf(type)]
             return (
               <Stack key={type} direction="row" spacing={1.5} alignItems="center">
-                <Chip size="small" variant="outlined" color={meta.color} label={meta.label} />
-                <Typography variant="body2" sx={{ flex: 1 }}>
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={meta.color}
+                  label={meta.label}
+                  sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+                />
+                <Typography variant="body2" sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                   {EVENT_LABEL[type] || type}
                 </Typography>
                 {/* Ulush chizig'i: raqamlar ro'yxatida eng og'ir sabab
                     ko'zga tashlanmasdi. */}
                 <Box
                   sx={{
-                    width: 160, height: 6, borderRadius: 3,
-                    bgcolor: 'action.hover', overflow: 'hidden',
+                    width: { xs: 64, sm: 160 }, height: 6, borderRadius: '3px', flexShrink: 0,
+                    bgcolor: 'm3.surfaceContainerHighest', overflow: 'hidden',
                   }}
                 >
                   <Box
@@ -1034,9 +1002,11 @@ function cameraCheckLabel(check: ApiRecord | null | undefined) {
 
 function InfoRow({ label, value }: { label: ReactNode; value: ReactNode }) {
   return (
-    <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ py: 0.75 }}>
-      <Typography variant="body2" color="text.secondary">{label}</Typography>
-      <Box sx={{ textAlign: 'right' }}>
+    <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={2} sx={{ py: 0.75 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ flexShrink: 0 }}>{label}</Typography>
+      {/* Uzun qiymat (UUID, platforma javobi) O'RALADI — telefonda satrni
+          gorizontal surib, kartani ekrandan chiqarardi. */}
+      <Box sx={{ textAlign: 'right', minWidth: 0, overflowWrap: 'anywhere' }}>
         {typeof value === 'string' || typeof value === 'number' ? (
           <Typography variant="body2" fontWeight={600}>{value}</Typography>
         ) : value}

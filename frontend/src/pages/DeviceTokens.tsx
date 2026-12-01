@@ -266,7 +266,6 @@ export default function DeviceTokens() {
         exportName="qurilma-tokenlari"
         columns={columns}
         fields={[]}
-        height={620}
         // Holat 45 soniyada o'zgaradi — sahifani qo'lda yangilash
         // kutilmasligi kerak.
         refetchInterval={30000}

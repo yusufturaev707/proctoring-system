@@ -7,7 +7,7 @@ import type {
 } from '@mui/x-data-grid'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Badge, Box, Button, Collapse, Divider, IconButton, InputAdornment, ListItemIcon,
+  Badge, Box, Button, Chip, Collapse, Divider, IconButton, InputAdornment, ListItemIcon,
   MenuItem, Menu, Stack, Switch, TextField, Tooltip, Typography,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
@@ -38,7 +38,7 @@ import type { ApiRecord, CrudApi, ListApi, QueryParams } from '../../types/api'
 import { useAuth } from '../../context/AuthContext'
 import { exportCsv } from '../../utils/exportCsv'
 import { useUi } from '../../context/UiContext'
-import { FILTER_FIELD_SX } from './responsive'
+import { FILTER_FIELD_SX, searchBarSx } from './responsive'
 
 // Standart qiymatlar MODUL darajasida: `= {}` / `= []` / inline funksiya
 // signaturada har renderda YANGI obyekt beradi va memo qilingan forma
@@ -48,6 +48,8 @@ const NO_DEFAULTS: ApiRecord = Object.freeze({}) as ApiRecord
 const NO_FILTERS: FilterDef[] = Object.freeze([]) as unknown as FilterDef[]
 const NO_CONTEXT: ApiRecord = Object.freeze({}) as ApiRecord
 const defaultRowLabel = (row: ApiRecord | null) => row?.name || `#${row?.id}`
+// M3 qidiruv satri (`responsive.searchBarSx`) — modul doimiysi.
+const SEARCH_BAR_SX = searchBarSx(360)
 
 /** Ustunlar — ro'yxat yoki joriy resursga bog'liq funksiya (`resource.patch` ichida). */
 export type ColumnsProp =
@@ -135,7 +137,7 @@ export default function ResourcePage({
   refetchInterval = false,
   /** Saqlashda qo'shimcha yangilanadigan so'rov kalitlari — `useResource` ga uzatiladi. */
   relatedKeys,
-  height = 620,
+  height,
   /**
    * Qator balandligi (`DataGrid getRowHeight`, piksel). Standart zich
    * qator ikki qatorli katakka (yirik nom + manzil) sig'maydi. MODUL
@@ -516,6 +518,17 @@ export default function ResourcePage({
     setSelection(model)
   }, [])
   const filtered = Boolean(activeFilterCount || resource.search)
+
+  // Faol filtr qiymatlari o'qiladigan yorliq bilan ("Bino: 12-maktab").
+  const activeFilterChips = useMemo(() => visibleFilterDefs.flatMap((filter) => {
+    const value = resource.filters[filter.name]
+    if (value === undefined || value === null || value === '') return []
+    const options: Option[] = typeof filter.options === 'function'
+      ? filter.options(resource.filters)
+      : filter.options || []
+    const option = options.find((item) => String(item.value) === String(value))
+    return [{ filter, label: `${filter.label}: ${option ? option.label : String(value)}` }]
+  }), [visibleFilterDefs, resource.filters])
   const emptyAction = useMemo(() => {
     if (canManage && canCreate && !filtered) return { label: 'Birinchi yozuvni qo‘shish', onClick: openCreate }
     if (filtered) return { label: 'Filtrni tozalash', onClick: () => stableResource.resetFilters() }
@@ -652,7 +665,8 @@ export default function ResourcePage({
             value={resource.search}
             onChange={(event) => resource.setSearch(event.target.value)}
             placeholder={searchPlaceholder}
-            sx={{ flex: { xs: '1 1 100%', sm: '0 1 320px' }, maxWidth: { sm: 320 } }}
+            inputProps={{ 'aria-label': searchPlaceholder || 'Qidirish' }}
+            sx={SEARCH_BAR_SX}
             InputProps={{
               startAdornment: (
                 <InputAdornment position="start">
@@ -687,9 +701,10 @@ export default function ResourcePage({
         {visibleFilterDefs.length > 0 && (
           <Badge badgeContent={activeFilterCount} color="primary">
             <Button
-              variant={filtersOpen ? 'contained' : 'outlined'}
+              variant={filtersOpen ? 'tonal' : 'outlined'}
               startIcon={<FilterIcon />}
               onClick={() => setFiltersOpen((prev) => !prev)}
+              aria-expanded={filtersOpen}
               size="medium"
             >
               Filtr
@@ -730,6 +745,30 @@ export default function ResourcePage({
           </MenuItem>
         </Menu>
       </Stack>
+      {/* Faol filtrlar — M3 "input chip" lar: panel yopiq bo'lsa ham
+          jadval NIMA bo'yicha qisqarganini ko'rsatadi va bitta bosishda
+          olib tashlanadi. Ilgari faqat tugmadagi son bor edi va "nega
+          ro'yxat bo'sh?" degan savolga javob uchun panelni ochish kerak edi. */}
+      {!filtersOpen && activeFilterChips.length > 0 && (
+        <Stack
+          direction="row"
+          flexWrap="wrap"
+          useFlexGap
+          gap={1}
+          sx={{ px: { xs: 1.5, sm: 2 }, pb: 1.5, mt: -0.5 }}
+        >
+          {activeFilterChips.map(({ filter, label }) => (
+            <Chip
+              key={filter.name}
+              label={label}
+              variant="outlined"
+              onDelete={() => changeFilter(filter, '')}
+              onClick={() => setFiltersOpen(true)}
+              sx={{ maxWidth: '100%' }}
+            />
+          ))}
+        </Stack>
+      )}
       </>)}
 
       <Collapse in={filtersOpen && !selectionBar}>

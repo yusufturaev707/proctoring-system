@@ -363,6 +363,7 @@ class ProctoringPolicySerializer(serializers.ModelSerializer):
             # temporal
             "no_face_warn_s", "no_face_suspicious_s",
             "gaze_away_warn_s", "gaze_away_suspicious_s",
+            "enable_left_frame", "left_frame_s",
             "object_min_frames", "object_min_conf", "object_min_duration_ms",
             "fusion_window_ms",
             # xavf

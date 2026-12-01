@@ -381,7 +381,6 @@ export default function BbaDevices() {
         staticParams={scope === 'all' ? undefined : { status: scope }}
         searchPlaceholder="Nomi, Windows nomi, IP, UUID yoki MAC…"
         exportName="bba-kompyuterlar"
-        height={640}
         // WebSocket uzilgan paytda ham ro'yxat eskirib qolmasin.
         refetchInterval={60000}
         onRowClick={(params) => setDetailId(params.row.id)}

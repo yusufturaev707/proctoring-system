@@ -115,7 +115,6 @@ export default function TechnicalProblems() {
         exportName="texnik-muammolar"
         columns={columns}
         fields={[]}
-        height={620}
         // Toggle qaysi to'plam ko'rsatilishini belgilaydi; `staticParams`
         // orqali uzatilgani uchun uni o'zgartirish `useResource` ichida
         // yangi query kalitini beradi va sahifa avtomatik 1 ga qaytadi.

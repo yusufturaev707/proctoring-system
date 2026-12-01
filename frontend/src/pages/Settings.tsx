@@ -577,6 +577,24 @@ export default function Settings() {
                 </Section>
               </Grid>
               <Grid item xs={12} md={6}>
+                {/* Talabgor o'z kamerasini test sahifasida kichik oynada ko'radi
+                    (client `ui/widgets/camera_preview.py`): yuzi kadrda turganini
+                    o'zi biladi. Oynada faqat tasvir — ball va "yuz topildi"
+                    belgisi yo'q. AI'siz yo'lda kamera shu oyna uchun ham ochiq. */}
+                <Section title="Test davomida: kamera oynasi">
+                  <Toggle
+                    label="Talabgorga o‘z kamerasini ko‘rsatish"
+                    checked={form.is_exam_camera_preview}
+                    onChange={set('is_exam_camera_preview')} disabled={!canManage}
+                  />
+                  <Typography variant="body2" color="text.secondary">
+                    Test sahifasining pastki o‘ng burchagida kichik oyna: talabgor yuzi
+                    kadrda to‘liq ko‘rinib turganini o‘zi kuzatadi. Oynani surish va
+                    yig‘ish mumkin; unda ball yoki tekshiruv natijasi ko‘rsatilmaydi.
+                  </Typography>
+                </Section>
+              </Grid>
+              <Grid item xs={12} md={6}>
                 {/* Model client'da login'dan OLDIN .env zaxirasi bilan
                     yuklanadi; profil kelgach detektor qayta yuklanmasdan
                     sozlanadi (client `face_params.py`). */}

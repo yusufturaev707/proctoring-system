@@ -60,3 +60,31 @@ class RedisStateMixin:
                 f"{settings.REDIS_STATE_URL}"
             )
         get_redis().flushdb()
+
+
+def clear_throttle_windows() -> None:
+    """
+    Atomik throttle oynalarini tozalaydi (`common/throttling.py`).
+
+    Ular kesh EMAS: zaxira oynalar jarayon xotirasida, asosiylari holat
+    Redis'ida (`rl:*`). `cache.clear()` ularga tegmaydi, test bazasi esa har
+    ishga tushishda qayta yaratiladi va `pk` lar takrorlanadi — eski kalit
+    yangi testning hisoblagichiga qo'shilib qolardi.
+    """
+    from django.conf import settings
+
+    from apps.common import throttling
+    from apps.common.redis_client import get_redis
+
+    throttling.clear_local_windows()
+    if not redis_available():
+        return
+    if not str(settings.REDIS_STATE_URL).rstrip("/").endswith("/15"):
+        raise AssertionError(
+            "REDIS_STATE_URL test bazasiga (15) yo'naltirilmagan: "
+            f"{settings.REDIS_STATE_URL}"
+        )
+    client = get_redis()
+    keys = list(client.scan_iter(match=throttling.RATE_KEY_PREFIX + "*", count=500))
+    if keys:
+        client.delete(*keys)

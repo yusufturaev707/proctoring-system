@@ -118,7 +118,6 @@ export default function AuditLogs() {
         searchPlaceholder="Login, obyekt ID yoki IP…"
         exportName="audit"
         columns={columns}
-        height={640}
         emptyDescription="Tanlangan shartlarga mos audit yozuvi topilmadi"
         filters={[
           {

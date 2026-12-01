@@ -17,3 +17,22 @@ export const filterFieldSx = (minWidth = 200, maxWidth = 260, { half = false } =
 })
 
 export const FILTER_FIELD_SX = filterFieldSx()
+
+/**
+ * M3 "search bar" — jadval qidiruvi: kapsula, konteyner rangida,
+ * konturisiz. Forma maydonlaridan (4 px burchak, kontur) ajralib turadi:
+ * bu kiritish emas, ro'yxatni qisqartirish. Telefonda butun qator.
+ */
+export const searchBarSx = (width = 360) => ({
+  flex: { xs: '1 1 100%', sm: `0 1 ${width}px` },
+  maxWidth: { sm: width },
+  '& .MuiOutlinedInput-root': {
+    borderRadius: '999px',
+    bgcolor: 'm3.surfaceContainerHigh',
+    minHeight: 44,
+    pl: 1.5,
+    '& .MuiOutlinedInput-notchedOutline': { borderColor: 'transparent' },
+    '&:hover:not(.Mui-focused) .MuiOutlinedInput-notchedOutline': { borderColor: 'transparent' },
+    '&:hover': { bgcolor: 'm3.surfaceContainerHighest' },
+  },
+})

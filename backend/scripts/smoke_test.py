@@ -562,14 +562,7 @@ check("platforma havolasi keldi (delivery=url)",
       str(data)[:160])
 check("bizning sessiya tokeni havolada yo'q", session_token not in _login_url)
 _policy = data.get("data", {}).get("webview_policy") or {}
-check("allowlist bo'sh emas", bool(_policy.get("allowed_domains")), str(_policy))
-# Savol rasmlari (CDN) - ALOHIDA kalit, faqat sub-resurslarga
-# (`Exam.resource_domains`); asosiy allowlist'ga qo'shilmaydi.
-check("resource_domains kaliti bor (ro'yxat)",
-      isinstance(_policy.get("resource_domains"), list), str(_policy))
-check("resource_domains asosiy allowlist'ga tushmagan",
-      not set(_policy.get("resource_domains") or []) & set(_policy.get("allowed_domains") or []),
-      str(_policy))
+check("platforma domenlari bo'sh emas", bool(_policy.get("allowed_domains")), str(_policy))
 
 path = "/api/v1/client/events/"
 events = [{"type": "window_blur", "severity": 2, "occurred_at": "2026-08-07T10:00:00Z",

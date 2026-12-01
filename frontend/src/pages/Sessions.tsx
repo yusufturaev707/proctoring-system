@@ -21,10 +21,13 @@ import { useExamOptions, useRegionOptions, useZoneOptions, zonesOfRegion } from 
 import { sessions as sessionsApi } from '../api/endpoints'
 import { STATUS_LABEL } from '../theme'
 import { computerLabel } from '../utils/labels'
-import { filterFieldSx } from '../components/data/responsive'
+import { filterFieldSx, searchBarSx } from '../components/data/responsive'
 import type { ChangeEvent } from 'react'
 import type { AppColumn } from '../components/data/types'
 import type { FilterValues } from '../components/data/useResource'
+
+/** M3 qidiruv satri — `ResourcePage` bilan bir xil (modul doimiysi). */
+const SEARCH_BAR_SX = searchBarSx(280)
 
 const URL_FILTERS = ['status', 'zone__region', 'zone', 'exam', 'exam_date']
 
@@ -147,7 +150,7 @@ export default function Sessions() {
           value={resource.search}
           onChange={(event) => resource.setSearch(event.target.value)}
           placeholder="IP, MAC yoki tashqi ID…"
-          sx={{ flex: { xs: '1 1 100%', sm: '0 1 250px' }, maxWidth: { sm: 250 } }}
+          sx={SEARCH_BAR_SX}
           InputProps={{
             startAdornment: (
               <InputAdornment position="start"><SearchIcon fontSize="small" color="disabled" /></InputAdornment>
@@ -266,7 +269,6 @@ export default function Sessions() {
           sortModel={resource.sortModel}
           onSortModelChange={resource.setSortModel}
           onRowClick={(params) => navigate(`/sessions/${params.id}`)}
-          height={640}
           toolbar={toolbar}
           cursorNav={
             resource.isCursorMode

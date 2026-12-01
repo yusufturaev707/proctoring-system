@@ -14,6 +14,7 @@ from django.test import RequestFactory, TestCase
 from rest_framework.parsers import JSONParser
 from rest_framework.request import Request
 
+from apps.common.tests.utils import clear_throttle_windows
 from apps.common.throttling import (
     DeviceRegisterThrottle,
     ExitVerifyDeviceBurstThrottle,
@@ -39,6 +40,7 @@ class _TwoPerMinute(DeviceRegisterThrottle):
 class DeviceOrIpIdentTests(TestCase):
     def setUp(self):
         cache.clear()
+        clear_throttle_windows()
         self.factory = RequestFactory()
 
     def request(self, device_id=None):
@@ -107,6 +109,7 @@ class DeviceUserIdentTests(TestCase):
 
     def setUp(self):
         cache.clear()
+        clear_throttle_windows()
         self.factory = RequestFactory()
         self.user = factories.make_user()
 
@@ -197,6 +200,7 @@ class StaffLoginThrottleTests(TestCase):
 
     def setUp(self):
         cache.clear()
+        clear_throttle_windows()
         self.factory = RequestFactory()
 
     def request(self, device_id=None, username="region_01"):

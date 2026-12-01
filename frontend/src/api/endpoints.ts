@@ -60,6 +60,8 @@ export const sessions = {
   // WebSocket uzilgan oraliqdagi hodisalar (`useLiveMonitor` lentani to'ldiradi).
   liveEvents: (params?: QueryParams): Data => api.get('/sessions/live-events/', { params }).then((r) => r.data),
   events: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/events/`, { params }).then((r) => r.data),
+  // Shu sessiyadagi hodisa turlari soni bilan — «Hodisalar» filtri uchun.
+  eventTypes: (id: Id): Data => api.get(`/sessions/${id}/event-types/`).then((r) => r.data),
   faceLogs: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/face-logs/`, { params }).then((r) => r.data),
   screenshots: (id: Id, params?: QueryParams): Data => api.get(`/sessions/${id}/screenshots/`, { params }).then((r) => r.data),
   storedScreenshots: (id: Id, params?: QueryParams): Data =>

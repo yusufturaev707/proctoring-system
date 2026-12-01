@@ -489,6 +489,15 @@ class Setting(SoftDeleteModel):
         validators=[MinValueValidator(1), MaxValueValidator(3600)],
         help_text=_("Shuncha vaqt shaxsni solishtirib bo'lmasa - o'rta jiddiylikdagi hodisa"),
     )
+    # Imtihon sahifasida talabgorga O'Z kamerasi (kichik suzuvchi oyna,
+    # client `ui/widgets/camera_preview.py`): talabgor yuzi kadrda
+    # ko'rinib turganini o'zi ko'radi. Oynada faqat tasvir - ball, ramka,
+    # "yuz topildi" belgisi yo'q (kuzatuv tafsiloti talabgorga ochilmaydi).
+    # AI'siz yo'lda kamera shu oyna uchun ham ochiq turadi.
+    is_exam_camera_preview = models.BooleanField(
+        _("Test davomida talabgorga kamera oynasi"), default=True,
+        help_text=_("Talabgor o'z kamerasini kichik oynada ko'radi (yuz kadrda turganini bilish uchun)"),
+    )
 
     # --- FaceID: yuz DETEKTORI (client `face_engine`, `face_params`) ---
     #
@@ -888,6 +897,16 @@ class ProctoringPolicy(TimeStampedModel):
     no_face_suspicious_s = models.PositiveSmallIntegerField(_("Yuz yo'q — shubha (s)"), default=5)
     gaze_away_warn_s = models.PositiveSmallIntegerField(_("Nigoh chetda — ogohlantirish (s)"), default=2)
     gaze_away_suspicious_s = models.PositiveSmallIntegerField(_("Nigoh chetda — shubha (s)"), default=5)
+    # "Talabgor kadrdan chiqdi" (`student_left_frame`): talabgor YUZI kadrning
+    # chap/o'ng chetida shuncha soniya turdi. Faqat etalonga mos yuzda
+    # hisoblanadi (fondagi odamda emas). O'chirilsa client hodisani
+    # yaratmaydi, server esa eski client yuborganini ham qabul qilmaydi
+    # (`ingest.disabled_event_types`) - kamera burchagi noqulay xonalar uchun.
+    enable_left_frame = models.BooleanField(_("Kadrdan chiqish tekshiruvi"), default=True)
+    left_frame_s = models.PositiveSmallIntegerField(
+        _("Kadr chetida — tasdiq (s)"), default=3,
+        validators=[MinValueValidator(1), MaxValueValidator(60)],
+    )
 
     object_min_frames = models.PositiveSmallIntegerField(_("Obyekt: min kadr"), default=5)
     object_min_conf = models.FloatField(_("Obyekt: min ishonch"), default=0.80)

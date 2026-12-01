@@ -74,6 +74,29 @@ RISK_WEIGHTS: dict[str, int] = {
 #: Shu darajadan yuqori hodisalar buffer'ni chetlab, darhol yoziladi.
 IMMEDIATE_SEVERITY = ProctoringEvent.Severity.HIGH
 
+#: Panelda alohida o'chiriladigan AI tekshiruvi -> uning hodisa turi
+#: (`ProctoringPolicy.enable_*` -> client config `proctoring.checks`).
+_CHECK_EVENT_TYPES = {
+    "left_frame": ProctoringEvent.Type.STUDENT_LEFT_FRAME,
+}
+
+
+def disabled_event_types(proctoring_config) -> frozenset:
+    """
+    Imtihon siyosatida O'CHIRILGAN tekshiruvlarning hodisa turlari.
+
+    Yangi client o'chirilgan tekshiruvni umuman yuritmaydi; ESKI client esa
+    `checks` bo'limini bilmaydi va hodisani (dalili bilan) yuboraveradi.
+    Server ularni qabul qilmaydi (`push_events_batch`, dalil yuklash) —
+    administrator kalitni o'chirgan zahoti, barcha mashinalar yangilanishini
+    kutmasdan. Kalit yo'q (eski siyosat shakli) — hech narsa o'chirilmagan.
+    """
+    checks = (proctoring_config or {}).get("checks") or {}
+    return frozenset(
+        event_type for key, event_type in _CHECK_EVENT_TYPES.items()
+        if checks.get(key) is False
+    )
+
 
 def push_event(
     *,
@@ -136,13 +159,17 @@ def push_events_batch(*, session, events: list[dict]) -> int:
     # qidiruvini bergan bo'lardi.
     from apps.controls.services import get_client_config
 
-    risk_config = risk_service.resolve_config(
-        (get_client_config(session.exam) or {}).get("proctoring")
-    )
+    proctoring_config = (get_client_config(session.exam) or {}).get("proctoring")
+    risk_config = risk_service.resolve_config(proctoring_config)
+    disabled = disabled_event_types(proctoring_config)
 
     for item in events:
         event_type = item.get("type")
         if event_type not in ProctoringEvent.Type.values:
+            continue
+        if event_type in disabled:
+            # Tekshiruv panelda o'chirilgan - eski client yuborgani ham
+            # bayonnomaga, ballga va jonli lentaga tushmaydi.
             continue
 
         occurred_at, original = clamp_time(item.get("occurred_at"))

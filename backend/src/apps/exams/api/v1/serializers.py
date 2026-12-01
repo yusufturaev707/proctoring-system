@@ -83,13 +83,6 @@ class ExamSerializer(serializers.ModelSerializer):
         help_text="To'liq sarlavha: «Authorization: Bearer <token>»",
     )
     site_header_masked = serializers.SerializerMethodField()
-    # Savol rasmlari/shriftlar keladigan domenlar. `ListField` - model
-    # `JSONField` i har qanday JSON'ni qabul qilardi (lug'at, son).
-    # Tekshiruv va kanonik shakl `validate_resource_domains` da.
-    resource_domains = serializers.ListField(
-        child=serializers.CharField(max_length=500, trim_whitespace=True),
-        required=False, allow_empty=True,
-    )
 
     # Natija yuborish manzillari (server POST qiladi). Faqat http(s):
     # DRF modeldagi `URLValidator(schemes=...)` ni tashlab yuboradi va
@@ -107,7 +100,7 @@ class ExamSerializer(serializers.ModelSerializer):
         model = Exam
         fields = (
             "id", "name", "key", "exam_type", "exam_type_name", "external_code",
-            "site_url", "site_header", "site_header_masked", "resource_domains",
+            "site_url", "site_header", "site_header_masked",
             "face_result_url", "screenshot_url",
             "duration_minutes", "setting", "setting_name",
             "offer", "offer_title", "offer_is_active",
@@ -132,16 +125,6 @@ class ExamSerializer(serializers.ModelSerializer):
     def get_offer_is_active(self, obj) -> bool | None:
         offer = self._live_offer(obj)
         return offer.is_active if offer else None
-
-    def validate_resource_domains(self, value):
-        # Qoida bitta joyda (`apps/exams/domains.py`) - Django admin ham
-        # shuni chaqiradi (`Exam.clean`).
-        from apps.exams.domains import clean_resource_domains
-
-        try:
-            return clean_resource_domains(value)
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_site_header(self, value):
         """

@@ -434,7 +434,6 @@ export default function ComputerBookings() {
         exportName="kompyuter-bronlari"
         columns={columns}
         fields={[]}
-        height={640}
         refetchInterval={30000}
         staticParams={{ schedule: scheduleId, ...scopeParams }}
         toggleField="is_active"

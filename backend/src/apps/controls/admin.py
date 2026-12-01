@@ -48,8 +48,8 @@ class SettingAdmin(admin.ModelAdmin):
             },
         ),
         (
-            "FaceID: test davomida yuz uzoqda",
-            {"fields": ("faceid_far_warn_s", "faceid_far_unverified_s")},
+            "FaceID: test davomida",
+            {"fields": ("faceid_far_warn_s", "faceid_far_unverified_s", "is_exam_camera_preview")},
         ),
         (
             "FaceID: yuz detektori",
@@ -172,6 +172,7 @@ class ProctoringPolicyAdmin(admin.ModelAdmin):
                 "fields": (
                     "no_face_warn_s", "no_face_suspicious_s",
                     "gaze_away_warn_s", "gaze_away_suspicious_s",
+                    "enable_left_frame", "left_frame_s",
                     "object_min_frames", "object_min_conf", "object_min_duration_ms",
                     "fusion_window_ms",
                 )

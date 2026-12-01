@@ -1143,8 +1143,10 @@ class ExamAccessView(SessionRequiredView):
         access = session_service.issue_exam_access(session, ip_address=ip_address)
         config = controls_services.get_client_config(session.exam)
 
-        # WebView'ni qulflash ko'rsatmalari — client shu ro'yxatni
-        # QWebEngineUrlRequestInterceptor allowlist sifatida ishlatadi.
+        # WebView'ni qulflash ko'rsatmalari. `allowed_domains` — domen
+        # FILTRI EMAS (client istalgan domenni ochadi): platformaga
+        # beriladigan imtiyozlar (lokal xizmat `Origin`, kamera/mikrofon,
+        # localStorage) faqat shu domenga.
         access["webview_policy"] = {
             # Platformaning `getUserMedia` so'roviga ruxsat — imtihon
             # profilidan (`Setting.is_platform_camera` / `is_platform_microphone`).
@@ -1155,9 +1157,6 @@ class ExamAccessView(SessionRequiredView):
             # Qaysi mikrofon: naushnik afzal / faqat naushnik (client tanlaydi).
             "microphone_source": config["webview"]["microphone_source"],
             "allowed_domains": access.pop("allowed_domains", []),
-            # Faqat rasm/shrift/CSS/media - client navigatsiya va
-            # skriptga qo'llamaydi (`DomainAllowlistInterceptor`).
-            "resource_domains": access.pop("resource_domains", []),
             "block_devtools": True,
             "block_context_menu": True,
             "block_new_windows": True,
@@ -1334,6 +1333,12 @@ class EvidenceUploadView(SessionRequiredView):
 
         session = self.session
         config = controls_services.get_client_config(session.exam)
+        if data.get("event_type") in ingest.disabled_event_types(config.get("proctoring")):
+            # Tekshiruv panelda o'chirilgan (eski client hali yuboradi) -
+            # dalil SAQLANMAYDI, hodisa ham qabul qilinmaydi
+            # (`push_events_batch`). 200, xato emas: client uni qayta
+            # yubormasin va "rad etildi" deb ERROR yozmasin.
+            return Response({"id": None, "skipped": "check_disabled"}, status=status.HTTP_200_OK)
 
         artifact = evidence_service.store(
             session=session,

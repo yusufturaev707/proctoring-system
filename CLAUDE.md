@@ -317,8 +317,8 @@ Arxiv konteksti BUYRUQ paytida olinadi (`local_archive.context()`).
   (DNS rebinding). `Origin` — `webview_policy.allowed_domains` +
   `.env` `LOCAL_SERVICE_ALLOWED_ORIGINS` (`*` faqat dev). CORS va Private
   Network Access preflight'iga javob beriladi.
-* WebView domen filtri AYNAN shu portni o'tkazadi
-  (`DomainAllowlistInterceptor(local_port=)`).
+* WebView'da loopback'dan FAQAT shu port ochiq
+  (`LocalMachineGuard(local_port=)`; domenlar uchun filtr yo'q).
 * Port band bo'lsa dastur to'xtamaydi — ERROR log, skrinshot yo'q.
 
 **Skrinshot standarti 1920 px / 80 sifat** (`Setting.screenshot_max_width`
@@ -369,7 +369,8 @@ dan. `FACE_MATCH_THRESHOLD` (42) — faqat sozlama kelmaganda.
   **AI'siz yo'lda kamera FAQAT kerak bo'lganda ochiq**
   (`exam_webview_page.camera_consumers` → `_sync_camera_need`): test
   davomida FaceID, skrinshot tasmasi (`ScreenshotService.uses_camera`),
-  ekran yozuvi (`ScreenRecorder.is_active`, PiP). Hech biri yo'q — FaceID
+  ekran yozuvi (`ScreenRecorder.is_active`, PiP), talabgorning kamera
+  oynasi (`face.preview_in_exam`; dalil oynasidan mustaqil). Hech biri yo'q — FaceID
   sahifasidan kelgan kamera `_begin` da yopiladi, kelmagan bo'lsa ochilmaydi
   (`_open_exam_camera`); dalil oynasi tugasa (`_stop_capture`) qayta
   tekshiriladi (u yerda faqat YOPADI); platformaga qarzdan keyin ham faqat
@@ -391,8 +392,10 @@ dan. `FACE_MATCH_THRESHOLD` (42) — faqat sozlama kelmaganda.
   uzoq yuz (`far`) `Setting.faceid_far_warn_s` (10) → `face_too_far` 1,
   `faceid_far_unverified_s` (120) → 2 (shaxs solishtirilmayapti; bu ikkisi
   `Setting` da, siyosatda EMAS — AI o'chiq yo'lda siyosat ko'pincha yo'q);
-  epizod yuz 1 s qaytgandagina tugaydi. Ilgari har
-  kadr (≈10/s) hodisa edi. Hodisa bergan epizod yopilganda — o'sha tur,
+  epizod yuz 2.5 s qaytgandagina tugaydi (`RELEASE_S`; AI qatlamida
+  `_NO_FACE_RELEASE_MS` — bir xil: boshini egib yozganda detektor yuzni
+  bir zum topib, yana yo'qotadi va 1 s da har "qaytish" yangi hodisa
+  edi). Ilgari har kadr (≈10/s) hodisa edi. Hodisa bergan epizod yopilganda — o'sha tur,
   jiddiylik 0, `closed: true` + `duration_ms` (AI `_closed_event` bilan
   bir xil); server `closed` ni ballga QO'SHMAYDI (`ingest._is_closing`).
   Davriy FaceID yuzsiz/ko'p yuzli/uzoq kadrda `face/periodic/` YUBORMAYDI
@@ -471,6 +474,20 @@ Mos yuz yo'q — eski o'lcham qoidasi O'ZGARISHSIZ
 `MIN_RELATIVE_WIDTH` (0.4) ulushidan kichik yuz tanlanmaydi — orqada
 turgan haqiqiy talabgor joyidagi boshqa odamni yashirmasligi uchun.
 Kirish sahifasida etalon BERILMAYDI.
+
+**Fondagi yuz talabgor o'rnini OLMAYDI** (`candidate.SeatFaceScale`,
+`select_faces(seat_width=)`; ikkala yo'l — `FaceIdentity._seat`,
+`CameraWorker._seat`). Talabgorning odatdagi yuz kengligi — etalonga MOS
+kadrlar medianasi (~20 s oyna, har talabgorda yangi). Mos yuz bo'lmaganda
+undan `SEAT_FACE_RATIO` (0.5) marta tor yuz — FON: holat `none` (talabgor
+yuzi ko'rinmaydi), `far` ham emas. Ilgari boshini egib yozayotgan talabgor
+o'rnida orqadagi odamning kichik yuzi asosiy bo'lib, "Kadr chetida" (har
+ochilishda dalil + klip), "Uzoqda", nigoh hodisalarini berardi — bitta
+talabgorda minglab dalil. O'rindiqqa o'tirgan BOSHQA odam talabgordek katta
+— avvalgidek solishtiriladi; etalonga mos yuz bu qoidadan ozod.
+Joylashuv xulosalari ("kadr chetida", "uzoq/yaqin") FAQAT talabgor yuzida
+(`IdentityResult.is_candidate_face`: etalonga mos yoki etalonsiz rejimdagi
+yaqin yuz).
 
 * Urinish yopilishi uchun IKKALA shart: `faceid_fail_streak` ketma-ket
   mos kelmagan kadr VA `faceid_fail_min_seconds`. Yuz ko'rinmay qolsa
@@ -709,14 +726,21 @@ talqin qilinadi.
 * **`test_link` JSHSHIR tekshiruvida client'ga BERILMAYDI**: sessiyaga
   shifrlab yoziladi (`external_test_link_enc`), faqat `exam/access/` da,
   shaxs tasdiqlangach qaytadi.
-* **WebView allowlist'i `test_link` domenidan**, `site_url` dan emas.
-* **Savol rasmlari (CDN) — `Exam.resource_domains`**, `webview_policy`
-  da ALOHIDA kalit (`resource_domains`), `allowed_domains` ga QO'SHILMAYDI:
-  client uni faqat rasm/shrift/CSS/media'ga ochadi
-  (`exam_webview_page._RESOURCE_TYPES`); navigatsiya, iframe, skript, XHR
-  bloklanadi. Qoida (host, ≥ 2 qism, loopback yo'q) bitta joyda —
-  `apps/exams/domains.py` (serializer + `Exam.clean`). Bloklangan
-  sub-resurs host bo'yicha bir marta xabar qilinadi, `main_frame` bilan.
+* **WebView'da DOMEN FILTRI YO'Q** (foydalanuvchi qarori, 01.12.2026;
+  `exam_webview_page.LocalMachineGuard`): istalgan domenga istalgan so'rov
+  (sahifa, rasm, skript, XHR, freym) o'tadi. Allowlist va `Exam.resource_domains`
+  OLIB TASHLANGAN — ntest.uzbmb.uz savol SVG'sini `files.uzbmb.uz` dan
+  `<object data=…svg>` bilan oladi (Chromium'da `SubFrame`, Qt 6.11 da
+  o'lchangan) va allowlist uni bo'sh qoldirib, har talabgorga
+  `navigation_blocked` yozardi. Domen filtrini QAYTARMANG. YAGONA to'siq —
+  shu kompyuter (loopback, `_is_local_machine`): faqat lokal xizmat porti va
+  loopback'dagi platforma (dev) ochiq; bloklash faqat log'da, hodisa yo'q.
+  Platformadan tashqari sahifa ochilsa — faqat log (`host`). Yangi client
+  `navigation_blocked` yubormaydi (tur eski client'lar uchun qoladi).
+* **`webview_policy.allowed_domains` — `test_link` domenidan** (`site_url`
+  dan emas) va endi YUKLASH emas, IMTIYOZ ro'yxati: lokal xizmatga `Origin`
+  (`finished_session`), kamera/mikrofon ruxsati, localStorage skripti. Begona
+  sahifa ochilishi mumkin — bu uch tekshiruvni bo'shatmang.
 * **Platformaning qurilma so'rovlari** — ikki MUSTAQIL kalit, standart RAD:
   `Setting.is_platform_camera` / `is_platform_microphone` (config `webview.*` →
   `webview_policy.allow_camera` / `allow_microphone`; panel «Himoya» → «Test
@@ -1456,7 +1480,7 @@ yuzdan o'tib bo'lgach rad etilardi. `expires_in` yo'q (eski server) — to'silma
 QPainter; ekran matnida "test" so'zi YO'Q — foydalanuvchi qarori) —
 `ExamWebViewPage.start()` dan platformaning BIRINCHI `LoadSucceeded`
 igacha; qadamlar: imtihon → oyna → sahifa
-(`loadProgress` foizi). Xato ekrani chiqqanda (`described` bor, to'silgan
+(`loadProgress` foizi). Xato ekrani chiqqanda (`described` bor, to'silgan lokal manzil,
 host, renderer qulashi), rad javobi, `stop`/`finish` da yopiladi;
 `ERR_ABORTED` (yo'naltirish) uni yopmaydi; 45 s xavfsizlik chegarasi.
 Statik qatlam `QPixmap` da keshlanadi, har kadrda faqat qadamlar va
@@ -1508,6 +1532,33 @@ sahifasida ham ko'rinadi), `WA_TransparentForMouseEvents` — ostidagi test
 bosiladi. Raqam yo'q — inventar kodi, biriktirilmagan — yashirin
 (`SeatBadge` qoidasi). Snackbar uning USTIGA ko'tariladi
 (`Snackbar.bottom_inset`).
+
+**Talabgorning o'z kamerasi — pastki O'NGDA suzuvchi oyna**
+(`ui/widgets/camera_preview.py:CameraPreview`, `Setting.is_exam_camera_preview`
+standart YOQIQ → `face.preview_in_exam`): talabgor yuzi kadrda ko'rinib
+turganini o'zi ko'radi. Ko'zgu (chap-o'ng almashgan), kamera nisbatida,
+kesilmagan; amallar tugmasi USTIDA. **ALOHIDA OYNA, skrinshot va ekran
+yozuviga TUSHMAYDI**: asosiy oynaga tegishli `Qt.Tool` oyna +
+`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (`exclude_from_capture`,
+har yangi HWND'ga `showEvent` da) — skrinshotda (`grabWindow`) ham, GDI
+yozuvda ham uning o'rnida ostidagi test sahifasi (o'lchangan, Win11).
+Kamera skrinshotda faqat ostidagi tasmada qoladi. Windows 10 2004
+(build 19041) dan; eskisida oyna rasmga tushadi — `WDA_MONITOR` QO'YMANG
+(rasmda qora to'rtburchak). FOKUS OLMAYDI (`WindowDoesNotAcceptFocus`,
+`WA_ShowWithoutActivating`) — klaviatura test sahifasida qoladi, soxta
+`window_blur` yo'q. Alohida oyna sahifa vidjetlari USTIDA turadi, shuning
+uchun ular ko'ringanda yashirinadi (`ExamWebViewPage._preview_obscured`,
+taymerda: "Sahifa ochilmoqda", kutish qoplamasi, ochilgan menyu —
+`ExamActionMenu.is_open`, modal dialog); yangi qoplama/menyu qo'shsangiz —
+shu ro'yxatga. Koordinatalar ekranda, chegara va joy SAHIFAGA nisbatan
+(`_area`). Suriladi (joyi sahifaning o'ng/pastki chetidan masofa sifatida
+saqlanadi), «—» bilan dumaloq tugmaga yig'iladi. Oynada FAQAT
+tasvir — ball, ramka, "yuz topildi" belgisi QO'SHMANG (FaceID foizi
+yashirilganining sababi). Kadr kamerani OCHMAYDI: manba
+`ExamWebViewPage._preview_frame` (supervisor yoki FaceID ishchisi,
+`_screenshot_cameras` bilan bir qoida), eskirgani — "tasvir yo'q". Kamera
+platformaga qarzda — oyna yashirin (`set_suspended`). Hammasi bitta
+`paintEvent` da, `QGraphicsEffect` yo'q, taymer ~12 kadr/s.
 
 ### IP kamera holati va paneldagi jonli ko'rish
 
@@ -1561,6 +1612,23 @@ requirements.txt` yozmang (UTF-16 qiladi).
 
 Kredensialning o'zi muddatsiz — **ekspluatatsiya qoidasi**: kameralarda
 faqat o'qish huquqli alohida hisob, davriy almashtiriladi.
+
+**"Talabgor kadrdan chiqdi" (`student_left_frame`, jiddiylik 2)** —
+`behavior_analyzer._observe_identity`: talabgor yuzi (yuqoridagi
+`is_candidate_face`) kadrning chap/o'ng chetida (`face_identity.side_offset`
+≥ 0.7 yoki chetdan kesilgan) `ProctoringPolicy.left_frame_s` (3) soniya.
+FAQAT GORIZONTAL — ilgari vertikal ham olinardi va pastga qaragan talabgor
+"kadr chetida" bo'lardi; o'rnidan turishni `no_face` aytadi. Panelda
+o'chiriladi (`enable_left_frame` → client `proctoring.checks.left_frame`);
+o'chirilgan turni server ESKI client yuborsa ham qabul qilmaydi
+(`ingest.disabled_event_types`: `push_events_batch` va dalil yuklash —
+200 `skipped`, saqlanmaydi). Yangi o'chiriladigan tekshiruv —
+`_CHECK_EVENT_TYPES` ga.
+
+**Dalil — bir turga daqiqada bitta** (`recorder.EVIDENCE_TYPE_COOLDOWN_S`,
+kalit tur + obyekt klassi): hodisa har safar yoziladi, takror KADR/KLIP
+yasalmaydi. Usiz takror hodisalar `_MAX_PENDING` navbatidan haqiqiy dalilni
+(telefon) siqib chiqarardi. Statistikada `suppressed_evidence`.
 
 ### Temporal, fusion va xavf balli
 
@@ -1996,7 +2064,7 @@ O'QIMANG. **Yangi kalit = `Setting` maydoni + `_serialize` VA
 | `FULLSCREEN`, `KIOSK_MODE`, `*_MONITORS*`, `CLOSE_OTHER_APPS*`, `THREAT_*`, `LOCAL_ARCHIVE_*`, `LOCAL_SERVICE_*` | `.env` (Qt/serverdan oldin, mashina) |
 | `SCREENSHOT_ENABLED` | `.env` (dev VETO) |
 | `BLOCKED_HOTKEYS` | `.env` (standart) + `Setting.hotkeys` |
-| skrinshot yuklash, FaceID oqimi, davriy FaceID, ekran yozuvi, kamera tasmasi, tahdid to'sig'i, heartbeat/batch/oflayn bufer | `Setting` |
+| skrinshot yuklash, FaceID oqimi, davriy FaceID, ekran yozuvi, kamera tasmasi, talabgorning kamera oynasi, tahdid to'sig'i, heartbeat/batch/oflayn bufer | `Setting` |
 | presence oralig'i | server doimiysi `PRESENCE_PING_INTERVAL` |
 
 `ProctoringPolicy` ga hech narsa ko'chmadi (u "kamera nimani ko'radi").
@@ -2298,8 +2366,9 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
   `common/throttling.py:device_user_ident`) + hisob/bino bo'yicha keng
   (`StaffLoginThrottle`, `PinflLookupOperatorThrottle`, `ExitVerifyThrottle`).
   Faqat `user:{pk}` yoki IP kaliti butun binoni bitta byudjetga tiqadi.
-  Kenglarini oshirish (`THROTTLE_*`) — mashina chegarasini emas. DRF ro'yxati
-  har so'rovda to'liq qayta yoziladi — o'n minglab limit qo'ymang.
+  Kenglarini oshirish (`THROTTLE_*`) — mashina chegarasini emas. DRF keshidagi
+  throttle'larda ro'yxat har so'rovda to'liq qayta yoziladi — o'n minglab
+  limit qo'ymang (JSHSHIR qidiruvi atomik, quyida).
   JSHSHIR qidiruvining 429 javobida `details.scope` (`pinfl`/`device`/
   `operator`) va haqiqiy `details.wait` (`ScopeDetailsThrottleMixin`) —
   operator "boshqa talabgorni qidirish mumkinmi" ni biladi. **Har 429 da
@@ -2311,6 +2380,32 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
   `Retry-After` darvozasini QO'YMAYDI (`ApiClient.request(gate=False)`):
   darvoza yo'l bo'yicha, chegara esa JSHSHIR bo'yicha — bitta JSHSHIR
   butun qidiruvni 5 daqiqaga yopardi.
+* **JSHSHIR qidiruvi chegaralari ATOMIK** (`throttling.AtomicScopedThrottle`
+  — `PinflLookup*Throttle` uchalasi): oyna holat Redis'ida (`get_redis`,
+  kalit `rl:` + kesh kaliti), sorted set + BITTA Lua amali (`_WINDOWS_LUA`:
+  tozalash, sanash, yozish). DRF'ning kesh ro'yxati parallel so'rovda
+  yozuvlarni yo'qotardi (bino bitta hisobda — chegara taxminiy edi) va har
+  so'rovda butun ro'yxatni qayta yozardi. Ma'no o'sha: N/oyna, rad etilgani
+  sanalmaydi, `wait` — aniq. **"HAMMASI YOKI HECH BIRI"** — view'ning barcha
+  atomik chegaralari bitta amalda (`AtomicScopedThrottle.check_all`,
+  `ScopeDetailsThrottleMixin`): so'rov FAQAT uchalasi o'tkazsa uchalasiga
+  yoziladi. DRF har chegarani alohida yozardi va o'z 120 tasiga yetgan
+  BITTA kompyuterning rad etilgan so'rovlari butun binoning (bitta operator
+  hisobi) byudjetini yeb, 500 kompyuterni bir soatga to'xtatardi (o'lchangan:
+  4000 so'rov — 2-kompyuter rad). Endi bitta kompyuter hisobdan ≤ 120/soat
+  oladi. Atomik chegara rad etsa oddiylari tekshirilmaydi; yangi
+  view'da atomik va oddiy chegarani ARALASHTIRMANG (oddiysi rad etsa
+  atomiklar allaqachon yozilgan). **Redis o'chsa chegara OCHILMAYDI** — zaxira
+  jarayon xotirasida (`_LocalWindows`, har gunicorn worker'da alohida, ya'ni
+  chegara × worker'lar), Redis xatosidan keyin `_REDIS_RETRY_S` (10 s)
+  unga urinilmaydi; ilgari kesh `IGNORE_EXCEPTIONS` bilan bo'sh tarix berib,
+  chegara jimgina ochilardi. Imtihon to'xtamaydi. **JSHSHIR kaliti —
+  `crypto.opaque_key`** (kalitli HMAC, `TOKEN_HASH_KEY`), oddiy SHA-256
+  emas (Redis nusxasidan raqamni sanab tiklash mumkin edi); raqam avval
+  normallashtiriladi. Testda tozalash — `tests.utils.clear_throttle_windows`
+  (`cache.clear()` ularga tegmaydi). Qolgan throttle'lar (login, chiqish
+  paroli — `FailedAttemptThrottle.forgive` kesh tarixiga tayanadi) hali DRF
+  keshida.
 * Har client login'i (ruxsat HA/YO'Q, manba IP, qurilma) →
   `backend/logs/client_access.log` (`client_access` logger), `AuditLog` ga emas.
   `KIRISH` qatorining formati (`settings.LOGGING` `access`) —
@@ -2392,18 +2487,40 @@ deploy'ni (`deploy.sh`) yangi `dist` almashtirilishidan OLDIN to'xtatadi.
   URL'lar bitta joyda — `useShotUrls`; ko'rish oynasi doim qorong'i;
   kartalar `contain`), `LocalRecordings.tsx` (asosiy ma'lumot — mashinadagi
   to'liq yo'l).
-* Tema: `theme/palettes.ts` (5 sxema × 3 rejim × 2 zichlik),
-  `context/UiContext.tsx`, `localStorage`.
-* **AppBar yo'q** (`layout/AppLayout.tsx`): profil, viloyat, tungi rejim,
-  chiqish — yon panel pastida. `>= lg` to'liq/rail
-  (`UiContext.sidebarCollapsed`), `md..lg` rail, `< md` yashirin + 56 px
-  mobil satr. Ctrl+K — `layout/CommandPalette.tsx`.
+* **Sessiya hodisalari filtri** (`components/session/SessionEvents.tsx`):
+  turkum chiplari (`utils/events.ts`, bir nechtasi birga), tur — faqat SHU
+  sessiyada bor turlar, soni bilan (`sessions/{id}/event-types/`, bitta
+  `GROUP BY`), daraja (`min_severity`). Filtr URL'da (`etype`, `esev`) —
+  havola ulashiladi, yangilashda yo'qolmaydi. Server `type` ni `a,b` va
+  takroriy shaklda oladi (`views._event_types_param`): axios massivni
+  `type[]` qilib yuboradi, DRF `getlist("type")` uni o'qimaydi — panel
+  VERGUL bilan yuboradi. Noma'lum tur tashlanadi, yaroqsiz `min_severity` —
+  filtrsiz (500 emas). Tafsilot — `eventDetail` matni, to'liq JSON alohida ochiladi.
+* **Tema — to'liq Material 3** (`theme/index.ts`; tokenlar `theme/tokens.ts`,
+  turlar `theme/mui.d.ts`). `theme/palettes.ts` (5 sxema × 3 rejim × 2
+  zichlik) dan M3 rollari HISOBLANADI (`palette.m3`: primary/secondary/
+  tertiary + `*Container`, `error/warning/success/infoContainer`, `surface*`,
+  `onSurface(Variant)`, `inverseSurface`, `outline(Variant)`, `scrim`).
+  Shakl — `theme.shapes` (xs 4 maydon/menyu/tooltip, sm 8 chip, md 12 karta,
+  lg 16 FAB/panel, xl 28 dialog, full tugma); holat qatlami — `theme.stateLayer`
+  (hover 8% kontent rangidan). Tipografiya — M3 shkalasi `Typography`
+  variantlari (`titleMedium`, `labelLarge`...); eski `h5`/`body2`/`caption`
+  shu shkalaga bog'langan. `<Button variant="tonal">` — ikkilamchi muhim amal.
+  Rangli `filled` chip va `Alert` — TONAL konteyner (to'yingan fon emas).
+  Yangi komponentda rang/radiusni qo'lda yozmang — rol va token.
+* **Breakpoint'lar — M3 oyna sinflari** (`BREAKPOINTS`): xs < 600 compact,
+  sm 600, md 840, lg 1200, xl 1600 — MUI standarti (900/1536) EMAS.
+* **Navigatsiya** (`layout/AppLayout.tsx`; profil, viloyat, tungi rejim,
+  chiqish — panel pastida): `< sm` — M3 small top app bar (JORIY sahifa nomi,
+  skrollda konteyner rangi) + modal panel; `sm..lg` — rail (80 px, 56×32 faol
+  indikator), menyu tugmasi to'liq ro'yxatni MODAL panelda ochadi (26 band
+  ikonka bilan tanilmaydi, sensorda tooltip yo'q); `>= lg` — to'liq panel
+  (280) yoki rail (`UiContext.sidebarCollapsed`). Kontent eni ≤ 1920.
+  «Asosiy kontentga o'tish» havolasi (klaviatura). Ctrl+K — `layout/CommandPalette.tsx`.
 * **Har menyu bandida `description`** (`layout/navigation.ts`); bo'lim nomi
   `findNavEntry` dan.
-* **Material 3 rollari `theme.palette.m3` da** — palitradan hisoblanadi
-  (`theme/index.ts:mix`); `sx`: `bgcolor: 'm3.surfaceContainerLow'`.
 * **(tuzoq) `sx` dagi son `borderRadius` 12 ga ko'paytiriladi** — aniq qiymat
-  uchun satr (`'12px'`), kapsula — `999`.
+  uchun satr yoki token (`borderRadius: (t) => t.shapes.md + 'px'`), kapsula — `999`.
 * Shrift — `@fontsource-variable/inter`, paket ichida (CDN emas).
 * **Tafsilot kartasi** (qator bosilganda): `ResourcePage onRowClick` +
   `components/data/DetailDialog.tsx` (qobiq, `StatTiles`, `InfoNote`) va
@@ -2427,13 +2544,26 @@ deploy'ni (`deploy.sh`) yangi `dist` almashtirilishidan OLDIN to'xtatadi.
   Faqat «Bino» filtrini qo'ymang.
 * **Sahifalash**: `DataTable` (server, «Sahifada» `localStorage` da);
   DataGrid'siz ro'yxatlar `DataTable.TablePager`; sessiya tab'lari
-  `hooks/useCursorPages` (kursor, 50). **`list({ page_size: N })` bilan
-  "hammasini" olmang** — `useOptions` / `listAll`.
-* **Telefon (< md)**: filtr maydonlariga `components/data/responsive.ts:
-  filterFieldSx(min, max, { half })`; `DataTable` `autoHeight`; oddiy
-  `<Table>` — `minWidth` + `overflowX: 'auto'`; `ResourceForm` to'liq
-  ekran (tema qoidasi `:not(.MuiDialog-paperFullScreen)`); `ToggleButtonGroup`
-  surilsin, o'rovchi flex'ga `minWidth: 0`; uzun formada saqlash — extended FAB.
+  `hooks/useCursorPages` (kursor, 50; kursorlar KALITGA bog'langan — filtr
+  o'zgargan renderning o'zida birinchi sahifa, eski kursor bilan so'rov
+  ketmaydi). **`list({ page_size: N })` bilan "hammasini" olmang** —
+  `useOptions` / `listAll`.
+* **Jadval o'lchami** (`DataTable`): `>= md` — balandlik ekranga
+  (`height='viewport'`: `clamp(420px, 100dvh − 300px, …)`) — sahifada
+  qat'iy balandlik (620/640) YOZMANG, faqat yonma-yon panel bilan
+  tekislashda (jonli kuzatuv 660). `sm..md` — `autoHeight`. Qator balandligi
+  zichlikdan (`theme.density.rowHeight` 48/40). Faol filtrlar panel yopiq
+  bo'lsa ham chip bo'lib ko'rinadi (`ResourcePage`).
+* **Telefon (< sm) — jadval KARTALAR** (`DataTable` `MobileCardList`,
+  `mobileCards` standart `true`): ustun ta'riflari qayta ishlatiladi —
+  sarlavha birinchi ustun, `__actions` o'ngda, qolgani "nom — qiymat";
+  tanlash va qator bosish ishlaydi. Renderer faqat `params.value/row/id`
+  o'qisin (kartada DataGrid `api` yo'q). Filtr maydonlari
+  `components/data/responsive.ts:filterFieldSx(min, max, { half })`, jadval
+  qidiruvi — `searchBarSx` (M3 search bar); oddiy `<Table>` — `minWidth` +
+  `overflowX: 'auto'`; `ResourceForm` to'liq ekran (tema qoidasi
+  `:not(.MuiDialog-paperFullScreen)`); `ToggleButtonGroup` surilsin,
+  o'rovchi flex'ga `minWidth: 0`; uzun formada saqlash — extended FAB.
 
 ## Tuzoqlar
 

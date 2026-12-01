@@ -58,6 +58,28 @@ LIVE_EVENTS_BACKFILL_MAX_S = 1800
 LIVE_EVENTS_LIMIT = 200
 #: Binolar soni — WebSocket obunasi bilan bir xil (`consumers._MAX_ZONES`).
 LIVE_EVENTS_MAX_ZONES = 50
+#: `sessions/{id}/events/?type=` — bir so'rovdagi turlar chegarasi
+#: (`ProctoringEvent.Type` dan ko'p bo'lmaydi; begona ro'yxat SQL'ni shishirmasin).
+EVENT_TYPE_FILTER_MAX = 64
+
+
+def _event_types_param(request) -> list[str]:
+    """
+    `type` filtri: `?type=a&type=b` va `?type=a,b` — ikkalasi.
+
+    Panel (axios) ro'yxatni vergul bilan yuboradi: standart `type[]=a`
+    shaklini DRF `getlist("type")` o'qimaydi. Noma'lum tur TASHLANADI
+    (eski panel / yangi server) — 400 emas, chunki filtr baribir faqat
+    mavjud turlarga tegadi.
+    """
+    known = set(ProctoringEvent.Type.values)
+    types: list[str] = []
+    for raw in request.query_params.getlist("type"):
+        for part in str(raw).split(","):
+            part = part.strip()
+            if part in known and part not in types:
+                types.append(part)
+    return types[:EVENT_TYPE_FILTER_MAX]
 
 logger = logging.getLogger(__name__)
 
@@ -267,15 +289,42 @@ class ExamSessionViewSet(PermissionRequiredMixin, viewsets.ReadOnlyModelViewSet)
     @action(detail=True, methods=["get"], pagination_class=EventCursorPagination)
     def events(self, request, pk=None):
         session = self.get_object()
-        min_severity = request.query_params.get("min_severity")
+        raw_severity = str(request.query_params.get("min_severity") or "").strip()
+        # Yaroqsiz qiymat — filtrsiz (500 emas): URL qo'lda tahrirlanishi mumkin.
+        min_severity = int(raw_severity) if raw_severity.isdigit() else None
         queryset = selectors.session_events(
             session.pk,
-            min_severity=int(min_severity) if min_severity else None,
-            types=request.query_params.getlist("type"),
+            min_severity=min_severity,
+            types=_event_types_param(request),
         )
         page = self.paginate_queryset(queryset)
         serializer = ProctoringEventSerializer(page, many=True, context={"request": request})
         return self.get_paginated_response(serializer.data)
+
+    @action(detail=True, methods=["get"], url_path="event-types")
+    def event_types(self, request, pk=None):
+        """
+        Sessiyadagi hodisa turlari soni bilan — panel filtri uchun.
+
+        `results`: `[{type, label, count, max_severity}]`, ko'pidan ozigacha.
+        Ruxsat va viloyat doirasi `events` bilan bir xil (`get_object`).
+        """
+        session = self.get_object()
+        labels = dict(ProctoringEvent.Type.choices)
+        rows = [
+            {
+                "type": row["type"],
+                "label": str(labels.get(row["type"], row["type"])),
+                "count": row["count"],
+                "max_severity": row["max_severity"],
+            }
+            for row in selectors.session_event_types(session.pk)
+        ]
+        return Response({
+            "count": len(rows),
+            "total": sum(row["count"] for row in rows),
+            "results": rows,
+        })
 
     @action(detail=True, methods=["get"], url_path="face-logs", pagination_class=EventCursorPagination)
     def face_logs(self, request, pk=None):

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from apps.proctoring.models import (
@@ -100,6 +100,24 @@ def session_events(session_id: int, *, min_severity: int | None = None, types=No
     if types:
         queryset = queryset.filter(type__in=types)
     return queryset.order_by("-occurred_at")
+
+
+def session_event_types(session_id: int) -> list[dict]:
+    """
+    Sessiyadagi hodisa turlari: `type`, `count`, `max_severity`.
+
+    Panel filtri faqat SHU sessiyada bor turlarni (soni bilan) ko'rsatadi —
+    41 turning hammasi ro'yxatda bo'lsa, kerakli turni topish qiyin va
+    bo'sh natija beradigan tanlov ko'p bo'lardi. Bitta `GROUP BY`,
+    `idx_event_session_time` indeksi bo'yicha (sessiya partitsiyalar
+    kesimida ham bir necha ming qator).
+    """
+    return list(
+        ProctoringEvent.objects.filter(session_id=session_id)
+        .values("type")
+        .annotate(count=Count("id"), max_severity=Max("severity"))
+        .order_by("-count", "type")
+    )
 
 
 def session_face_logs(session_id: int, *, only_failed: bool = False):

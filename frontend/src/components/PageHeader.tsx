@@ -7,7 +7,7 @@ import ChevronIcon from '@mui/icons-material/ChevronRightRounded'
 import { findNavEntry } from '../layout/navigation'
 
 /**
- * Sahifa sarlavhasi.
+ * Sahifa sarlavhasi (M3: "headline small" + yo'l satri).
  *
  * YUQORIDA — BO'LIM NOMI (`Infratuzilma › Kameralar`). Yuqori sarlavha
  * olib tashlangach bu yagona "men qayerdaman?" belgisi: yon panel
@@ -18,6 +18,9 @@ import { findNavEntry } from '../layout/navigation'
  * "i" BELGISI — menyudagi tavsif ("bu sahifa NIMA UCHUN"). Sahifaning
  * o'z `subtitle` i boshqa savolga javob beradi va ko'pincha texnik
  * qoidani aytadi, shuning uchun ular birlashtirilmaydi.
+ *
+ * Telefonda (< 600) amallar sarlavha OSTIDA va o'raladi; sarlavha bir
+ * bosqich kichik ("title large") — tepada app bar ham sahifa nomini aytadi.
  */
 export interface PageHeaderProps {
   title: ReactNode
@@ -36,8 +39,8 @@ export default function PageHeader({ title, subtitle, actions }: PageHeaderProps
       direction={{ xs: 'column', md: 'row' }}
       justifyContent="space-between"
       alignItems={{ xs: 'stretch', md: 'flex-end' }}
-      spacing={2}
-      sx={{ mb: 3 }}
+      spacing={{ xs: 1.5, md: 2 }}
+      sx={{ mb: { xs: 2, sm: 3 } }}
     >
       <Box sx={{ minWidth: 0 }}>
         {entry && (
@@ -45,34 +48,43 @@ export default function PageHeader({ title, subtitle, actions }: PageHeaderProps
             direction="row"
             alignItems="center"
             spacing={0.25}
-            sx={{ mb: 0.5, color: 'text.secondary' }}
+            sx={{ mb: 0.5, color: 'text.secondary', display: { xs: nested ? 'flex' : 'none', sm: 'flex' } }}
             aria-label="Joylashuv"
           >
-            <Typography variant="caption" sx={{ fontWeight: 600 }}>{entry.section}</Typography>
+            <Typography variant="labelMedium" component="span">{entry.section}</Typography>
             {nested && (
               <>
                 <ChevronIcon sx={{ fontSize: 16 }} />
-                <Typography variant="caption" sx={{ fontWeight: 600 }}>{entry.item.label}</Typography>
+                <Typography variant="labelMedium" component="span">{entry.item.label}</Typography>
               </>
             )}
           </Stack>
         )}
 
-        <Stack direction="row" alignItems="center" spacing={0.75}>
-          <Typography variant="h5" component="h1">{title}</Typography>
+        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ minWidth: 0 }}>
+          <Typography
+            variant="headlineSmall"
+            component="h1"
+            sx={{
+              typography: { xs: 'titleLarge', sm: 'headlineSmall' },
+              overflowWrap: 'anywhere',
+            }}
+          >
+            {title}
+          </Typography>
           {entry?.item.description && !nested && (
             <Tooltip title={entry.item.description} placement="bottom-start">
               <InfoIcon
                 tabIndex={0}
                 aria-label={entry.item.description}
-                sx={{ fontSize: 19, color: 'text.disabled', cursor: 'help', '&:hover': { color: 'text.secondary' } }}
+                sx={{ fontSize: 20, color: 'text.disabled', cursor: 'help', flexShrink: 0, '&:hover': { color: 'text.secondary' } }}
               />
             </Tooltip>
           )}
         </Stack>
 
         {subtitle && (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 820 }}>
+          <Typography variant="bodyMedium" color="text.secondary" sx={{ mt: 0.5, maxWidth: 860 }}>
             {subtitle}
           </Typography>
         )}
@@ -87,7 +99,7 @@ export default function PageHeader({ title, subtitle, actions }: PageHeaderProps
           useFlexGap
           // `minWidth: 0` — telefonda segmentli guruh sarlavha kengligidan
           // oshmasin va o'z ichida surilsin (tema: `MuiToggleButtonGroup`).
-          sx={{ flexShrink: 0, minWidth: 0, maxWidth: '100%' }}
+          sx={{ flexShrink: 0, minWidth: 0, maxWidth: '100%', rowGap: 1 }}
         >
           {actions}
         </Stack>

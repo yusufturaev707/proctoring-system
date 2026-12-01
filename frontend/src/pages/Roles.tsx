@@ -86,7 +86,6 @@ export default function Roles() {
       formSections={FORM_SECTIONS}
       formDescription="O‘zgarish darhol kuchga kiradi — xodim keyingi so‘rovidayoq yangi huquqlar bilan ishlaydi."
       exportName="rollar"
-      height={560}
       // Rolni o'chirish unga biriktirilgan xodimlarni ruxsatsiz qoldiradi
       // (server xodimli rolni o'chirmaydi — `role_in_use`).
       deleteConfirmPhrase

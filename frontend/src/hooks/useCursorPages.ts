@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { ApiRecord } from '../types/api'
 
@@ -25,6 +25,9 @@ export interface UseCursorPagesOptions {
   enabled?: boolean
   initialPageSize?: number
 }
+
+/** Birinchi sahifa — kursorsiz (barqaror havola: `useState` boshlang'ichi va qayta tiklash). */
+const FIRST_PAGE: unknown[] = [null]
 
 /** Kursorli javobdagi `next`/`previous` havolasidan kursorning o'zi. */
 export function cursorFrom(link: string | null | undefined): string | null {
@@ -56,13 +59,19 @@ export function cursorFrom(link: string | null | undefined): string | null {
  */
 export function useCursorPages({ key, fetchPage, enabled = true, initialPageSize = 50 }: UseCursorPagesOptions) {
   const [pageSize, setPageSizeState] = useState(initialPageSize)
-  // stack[i] — i-sahifaning kursori; birinchi sahifa kursorsiz.
-  const [stack, setStack] = useState<unknown[]>([null])
-  const cursor = stack[stack.length - 1]
   const keyString = JSON.stringify(key)
-
-  // Boshqa ro'yxatga (boshqa sessiyaga) o'tilsa — birinchi sahifadan.
-  useEffect(() => { setStack([null]) }, [keyString])
+  // stack[i] — i-sahifaning kursori; birinchi sahifa kursorsiz.
+  //
+  // To'plam KALITGA bog'langan: boshqa ro'yxatga (sessiya, filtr) o'tilgan
+  // RENDERNING o'zida birinchi sahifa so'raladi. Ilgari `useEffect` bilan
+  // tozalanardi va bitta so'rov eski kalitning kursori bilan ketib, filtr
+  // almashganda bir lahza boshqa sahifa ko'rinardi.
+  const [pages, setPages] = useState<{ key: string; stack: readonly unknown[] }>({ key: keyString, stack: FIRST_PAGE })
+  const stack = pages.key === keyString ? pages.stack : FIRST_PAGE
+  const cursor = stack[stack.length - 1]
+  const setStack = useCallback((update: (prev: readonly unknown[]) => readonly unknown[]) => {
+    setPages((prev) => ({ key: keyString, stack: update(prev.key === keyString ? prev.stack : FIRST_PAGE) }))
+  }, [keyString])
 
   const query = useQuery({
     queryKey: [...key, pageSize, cursor],
@@ -77,14 +86,14 @@ export function useCursorPages({ key, fetchPage, enabled = true, initialPageSize
 
   const next = useCallback(() => {
     if (nextCursor) setStack((prev) => [...prev, nextCursor])
-  }, [nextCursor])
+  }, [nextCursor, setStack])
   const previous = useCallback(() => {
     setStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev))
-  }, [])
+  }, [setStack])
   const setPageSize = useCallback((size: number) => {
     setPageSizeState(size)
-    setStack([null])
-  }, [])
+    setStack(() => FIRST_PAGE)
+  }, [setStack])
 
   const pageIndex = stack.length - 1
   return {

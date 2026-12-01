@@ -123,6 +123,8 @@ def _serialize(setting) -> dict:
             # Test davomida yuz juda uzoq (`client/services/face_presence.py`).
             "far_warn_s": setting.faceid_far_warn_s,
             "far_unverified_s": setting.faceid_far_unverified_s,
+            # Imtihon sahifasida talabgorga o'z kamerasi (client `CameraPreview`).
+            "preview_in_exam": setting.is_exam_camera_preview,
             # Yuz detektori (client `face_params`): model qayta yuklanmaydi.
             "det_size": setting.faceid_det_size,
             "det_thresh": setting.faceid_det_thresh,
@@ -221,8 +223,8 @@ def _serialize(setting) -> dict:
         # ham ketadi - qaror baribir serverda, client faqat ko'rsatadi.
         "booking": {"required": setting.is_booking},
         # Test platformasining (WebView) qurilma so'rovlari. Client ularni
-        # `exam/access/` dagi `webview_policy` dan o'qiydi (allowlist bilan
-        # birga, `ExamAccessView`); bu yerda — o'sha qiymatning yagona manbai.
+        # `exam/access/` dagi `webview_policy` dan o'qiydi (platforma domenlari
+        # bilan birga, `ExamAccessView`); bu yerda — o'sha qiymatning yagona manbai.
         "webview": {
             "camera": setting.is_platform_camera,
             "microphone": setting.is_platform_microphone,
@@ -302,7 +304,12 @@ def _serialize_proctoring(setting) -> dict:
             "object_min_frames": policy.object_min_frames,
             "object_min_conf": policy.object_min_conf,
             "object_min_duration_ms": policy.object_min_duration_ms,
+            "left_frame_s": policy.left_frame_s,
         },
+        # Alohida o'chiriladigan tekshiruvlar. Eski client bo'limni
+        # bilmaydi va tekshiruvni yuritaveradi - o'chirilgan turni
+        # server ingest'da tashlaydi (`ingest.disabled_event_types`).
+        "checks": {"left_frame": policy.enable_left_frame},
         "fusion": {"window_ms": policy.fusion_window_ms},
         "risk": {
             "decay_per_min": policy.risk_decay_per_min,
@@ -402,7 +409,9 @@ def _default_proctoring() -> dict:
             "object_min_frames": 5,
             "object_min_conf": 0.80,
             "object_min_duration_ms": 1200,
+            "left_frame_s": 3,
         },
+        "checks": {"left_frame": True},
         "fusion": {"window_ms": 3000},
         "risk": {"decay_per_min": 5, "cooldown_s": 60, "low": 20, "medium": 40, "high": 70},
         "evidence": {
@@ -492,6 +501,7 @@ def _default_config() -> dict:
             "fail_min_seconds": 8,
             "far_warn_s": 10,
             "far_unverified_s": 120,
+            "preview_in_exam": True,
             "det_size": 640,
             "det_thresh": 0.6,
             "min_face_width": 110,

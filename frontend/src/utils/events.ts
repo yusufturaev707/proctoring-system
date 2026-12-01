@@ -170,8 +170,7 @@ export function eventDetail(eventType: string, detail: ApiRecord | null | undefi
   if (detail.host) {
     // `main_frame` (yangi client): talabgor boshqa saytga o'tmoqchi
     // bo'ldimi yoki platformaning o'zi begona serverdan rasm/shrift
-    // so'radimi — ikkinchisi odatda imtihonning «Resurs domenlari»
-    // sozlanmaganini bildiradi. Eski client yubormaydi — faqat host.
+    // so'radimi (talabgor aybi emas). Eski client yubormaydi — faqat host.
     const where = detail.main_frame === true
       ? ' (sahifaga o‘tish)'
       : detail.main_frame === false ? ' (sahifadagi resurs)' : ''

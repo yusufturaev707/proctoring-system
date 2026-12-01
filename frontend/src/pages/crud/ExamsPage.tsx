@@ -7,8 +7,7 @@ import TuneIcon from '@mui/icons-material/TuneOutlined'
 import KeyIcon from '@mui/icons-material/VpnKeyOutlined'
 
 import ResourcePage from '../../components/data/ResourcePage'
-import ChipListInput from '../../components/controls/ChipListInput'
-import type { CellParams, CustomFieldProps, RowDetail } from '../../components/data/types'
+import type { CellParams, RowDetail } from '../../components/data/types'
 import ExamDetailDialog from '../../components/exams/ExamDetailDialog'
 import { durationText } from '../../components/exams/examText'
 import { countCell, useExamTypeOptions, useOfferOptions, useSettingOptions } from './shared'
@@ -69,7 +68,6 @@ export default function ExamsPage() {
       defaults={{
         is_active: true,
         site_url: 'https://ntest.uzbmb.uz/login',
-        resource_domains: [],
         duration_minutes: 180,
       }}
       getRowLabel={(row) => row?.name}
@@ -243,30 +241,6 @@ export default function ExamsPage() {
           name: 'screenshot_url', label: 'Skrinshot URL (POST)',
           nullable: false, pattern: 'url', maxLength: 500, colSpan: 12, section: 'Test platformasi',
           helperText: 'Test davomidagi skrinshotlar (q_id, q_n bilan). Bo‘sh bo‘lsa yuborilmaydi',
-        },
-        {
-          // Savol rasmlari, shrift va CSS boshqa serverdan (CDN) kelsa,
-          // client ularni bloklaydi — test sahifasi va API domenigina
-          // ochiq. Bu ro'yxat FAQAT shunday resurslarga ochiladi:
-          // talabgor bu domenga sahifa sifatida o'ta olmaydi, skript va
-          // so'rovlar ham bloklanadi. Kanonik shakl va qoida serverda
-          // (`apps/exams/domains.py`) — butun URL yozilsa host olinadi.
-          name: 'resource_domains', type: 'custom', colSpan: 12, section: 'Test platformasi',
-          render: ({ value, onChange, disabled, error }: CustomFieldProps) => (
-            <ChipListInput
-              value={value}
-              onChange={onChange}
-              disabled={disabled}
-              error={error}
-              label="Resurs domenlari (rasm, shrift)"
-              placeholder="Masalan: cdn.uzbmb.uz — Enter bilan qo‘shing"
-              helperText={
-                'Savol rasmlari boshqa serverdan kelsa — shu domen. Faqat rasm, shrift, CSS va ' +
-                'media uchun ochiladi; sahifa, skript va so‘rovlar bloklanadi. Qaysi domen ' +
-                'bloklangani sessiya hodisalarida («URL bloklandi») ko‘rinadi'
-              }
-            />
-          ),
         },
         {
           name: 'duration_minutes', label: 'Davomiyligi (daqiqa)', type: 'number',
