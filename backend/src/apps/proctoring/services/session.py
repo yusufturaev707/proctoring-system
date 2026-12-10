@@ -1668,9 +1668,14 @@ def _notify_external(session: ExamSession, status: str, meta: dict) -> None:
     Tashqi platformaga xabar — KRITIK YO'LDA EMAS.
 
     Celery orqali ketadi; talabgor tashqi API javobini kutmaydi.
+    Kalit o'chiq bo'lsa (`BASE_REPORT_RESULT`, standart) navbatga ham
+    qo'yilmaydi — `maintenance` worker'i platformaga push'lar bilan umumiy.
     """
+    from apps.integrations.exam_platform import report_enabled
     from apps.proctoring.tasks import report_session_result
 
+    if not report_enabled():
+        return
     try:
         report_session_result.delay(str(session.public_id), status, meta)
     except Exception as exc:

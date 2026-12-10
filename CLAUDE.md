@@ -809,7 +809,15 @@ talqin qilinadi.
   kartasida VA FaceID sahifasida ko'rinadi.
 
 `integrations/exam_platform.py` da faqat `report_result` va
-`platform_health` qoldi.
+`platform_health` qoldi. **Yakunni ntest'ga yuborish standart O'CHIQ**
+(`BASE_REPORT_RESULT`; ntest'da `/api/v1/exam/session-result` yo'q —
+production'da har sessiya 405 olib, `exam_platform` breaker'ini ochardi va
+Dashboard "platforma ishlamayapti" derdi). O'chiq kalitda vazifa navbatga
+ham qo'yilmaydi. Yoqilsa — `post_json` qoidasi: bitta urinish, 4xx yakuniy
+va breaker'ga sanalmaydi, urinishlar tugasa WARNING (traceback emas).
+`BASE_URL` bo'sh bo'lsa ham standart production ntest — "manzil yo'q = o'chiq"
+ishlamaydi. `BASE_API_MOCK=true` bilan TINCHITMANG: JSHSHIR qidiruvi ham
+soxta javobga o'tadi.
 
 ### Oferta — yuz tekshiruvidan OLDIN rozilik (clientda, SAQLANMAYDI)
 

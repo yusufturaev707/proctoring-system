@@ -506,21 +506,41 @@ def _sync_heartbeats(alive: dict[int, int]) -> None:
     )
 
 
-@shared_task(name="proctoring.report_session_result", bind=True, max_retries=5)
+#: `report_session_result` qayta urinishlari: 30, 60, 120, 240, 480 s.
+REPORT_MAX_RETRIES = 5
+
+
+@shared_task(name="proctoring.report_session_result", bind=True, max_retries=REPORT_MAX_RETRIES)
 def report_session_result(self, public_id: str, status: str, meta: dict):
     """
     Sessiya natijasini tashqi platformaga yuboradi.
 
     Kritik yo'lda emas — shuning uchun retry va uzun backoff bilan.
     Talabgor bu chaqiruvni kutmaydi.
-    """
-    from apps.integrations.exam_platform import get_client
 
-    ok = get_client().report_result(session_id=public_id, status=status, meta=meta)
-    if not ok:
-        # 30s, 60s, 120s... — tashqi API tiklanishiga vaqt beramiz.
-        raise self.retry(countdown=30 * (2**self.request.retries), max_retries=5)
-    return {"reported": public_id}
+    Qayta urinish FAQAT vaqtinchalik xatoda (`REPORT_RETRY`): 4xx (ntest
+    endpointni bilmasa — 405) qayta urinish bilan tuzalmaydi. Urinishlar
+    tugasa — bitta WARNING va qaytish; `self.retry` ni chegaradan keyin
+    chaqirish `MaxRetriesExceededError` traceback'ini ERROR qilib yozardi.
+    Kalit o'chirilishidan OLDIN navbatga tushgan vazifa ham shu yerda
+    to'xtaydi (`REPORT_DISABLED`).
+    """
+    from apps.integrations import exam_platform
+
+    outcome = exam_platform.get_client().report_result(
+        session_id=public_id, status=status, meta=meta
+    )
+    if outcome != exam_platform.REPORT_RETRY:
+        return {"session": public_id, "outcome": outcome}
+    if self.request.retries >= REPORT_MAX_RETRIES:
+        logger.warning(
+            "Natija ntest'ga yuborilmadi, urinishlar tugadi (%s)", public_id
+        )
+        return {"session": public_id, "outcome": "failed"}
+    # 30s, 60s, 120s... — tashqi API tiklanishiga vaqt beramiz.
+    raise self.retry(
+        countdown=30 * (2**self.request.retries), max_retries=REPORT_MAX_RETRIES
+    )
 
 
 def _create_daily_partition(cursor, day) -> str:

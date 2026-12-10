@@ -751,6 +751,12 @@ EXTERNAL_PLATFORM = {
     "CB_RESET_TIMEOUT": env_int("BASE_CB_RESET_TIMEOUT", 30),
     # Test/dev uchun: tashqi API o'rniga soxta javob qaytarish
     "MOCK": env_bool("BASE_API_MOCK", False),
+    # Sessiya yakunini ntest'ga yuborish (`POST /api/v1/exam/session-result`).
+    # Standart O'CHIQ: ntest'da bu endpoint yo'q (production'da 405) —
+    # sabab `integrations/exam_platform.py` docstring'ida. `BASE_API_URL`
+    # bo'sh bo'lsa ham yuqoridagi standart manzil ishlaydi, shuning uchun
+    # o'chirish shu kalit bilan.
+    "REPORT_RESULT": env_bool("BASE_REPORT_RESULT", False),
 }
 
 # BBA Console — kompyuterlar parkini boshqaradigan BOSHQA tizim (agent har

@@ -81,6 +81,8 @@ EXTERNAL_PLATFORM["MOCK"] = env_bool("LT_PLATFORM_MOCK", False)  # noqa: F405
 # ntest (natija yuborish, `report_session_result`) ham STUB'ga. MAJBURIY:
 # `base.py` da `BASE_API_URL` bo'sh bo'lsa standart qiymat PRODUCTION
 # domeni (`https://ntest.uzbmb.uz`) — sinov yakunlari u yerga ketardi.
+# Yuborishning o'zi production kabi standart O'CHIQ (`BASE_REPORT_RESULT`);
+# yakun cho'qqisini ntest yuki bilan sinash uchun `.env` da `true`.
 EXTERNAL_PLATFORM["BASE_URL"] = os.getenv("LT_NTEST_URL", "http://127.0.0.1:8099")  # noqa: F405
 EXTERNAL_PLATFORM["API_KEY"] = "loadtest"  # noqa: F405
 

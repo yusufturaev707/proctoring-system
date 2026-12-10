@@ -70,6 +70,9 @@ PROCTORING["REQUIRE_OPERATOR_REGION_MATCH"] = True  # noqa: F405
 # sonlarni berardi. Keshning o'zi `test_dashboard.py` da yoqib sinaladi.
 PROCTORING["DASHBOARD_CACHE_SECONDS"] = 0  # noqa: F405
 EXTERNAL_PLATFORM["MOCK"] = True  # noqa: F405
+# Production standarti: natija ntest'ga yuborilmaydi (`exam_platform`);
+# yoqilgan yo'l `test_exam_platform.py` da `override_settings` bilan.
+EXTERNAL_PLATFORM["REPORT_RESULT"] = False  # noqa: F405
 STORAGE["ENABLED"] = False  # noqa: F405
 
 # Testlar repo ichiga fayl yozmasin — har bir yurish o'z katalogida.
