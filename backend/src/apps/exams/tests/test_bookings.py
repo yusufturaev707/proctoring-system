@@ -702,3 +702,199 @@ class SeatInUseTests(RedisStateMixin, TestCase):
 
         audit = AuditLog.objects.get(action="session_terminate")
         self.assertTrue(audit.meta["seat_released"])
+
+
+class BulkReleaseTests(TestCase):
+    """
+    Panel: talabgor imtihonni YAKUNLAGAN, lekin joy band qolgan (dasturdan
+    chiqish, aloqa uzilishi — `expired`) — administrator joylarni tanlab,
+    bir martada bo'shatadi.
+
+    Bo'shatish YAKUN sifatida qayd etiladi (`finished_count`,
+    `meta.seat_release`) — aks holda oxirgi band joy shu yo'l bilan
+    bo'shaganda bron tekshiruvi jimgina o'chardi. Imtihondagi talabgorning
+    joyi bo'shatilmaydi (yagona yo'l — sessiya).
+    """
+
+    URL = "/api/v1/computer-bookings/bulk-release/"
+
+    def setUp(self):
+        from django.utils import timezone
+
+        self.client = APIClient()
+        self.region = factories.make_region()
+        self.zone = factories.make_zone(region=self.region)
+        self.pcs = [factories.make_computer(zone=self.zone, number=n) for n in (1, 2, 3)]
+        self.schedule = factories.make_schedule(zone=self.zone)
+        self.ended_pinfl, self.busy_pinfl, self.absent_pinfl = (
+            "30000000000011", "30000000000012", "30000000000013",
+        )
+        self.ended, _ = bookings.assign(self.schedule, self.ended_pinfl, computer=self.pcs[0])
+        self.busy, _ = bookings.assign(self.schedule, self.busy_pinfl, computer=self.pcs[1])
+        self.absent, _ = bookings.assign(self.schedule, self.absent_pinfl, computer=self.pcs[2])
+        # Aloqa uzilib sessiya muddati tugagan — joy band qolgan.
+        self.ended_session = factories.make_session(
+            computer=self.pcs[0], exam=self.schedule.exam, schedule=self.schedule,
+            pinfl=self.ended_pinfl, status="expired", finished_at=timezone.now(),
+        )
+        self.busy_session = factories.make_session(
+            computer=self.pcs[1], exam=self.schedule.exam, schedule=self.schedule,
+            pinfl=self.busy_pinfl, status="in_progress",
+        )
+        self.admin = factories.make_user(permissions=["bookings.view", "bookings.manage"])
+        self.client.force_authenticate(self.admin)
+
+    def _post(self, body, params=""):
+        return self.client.post(self.URL + params, {"schedule": self.schedule.pk, **body}, format="json")
+
+    # --- servis ---------------------------------------------------------
+    def test_release_of_an_ended_candidate_is_recorded_as_a_finish(self):
+        bookings.release(self.ended, user=self.admin)
+
+        seat = ComputerBooking.objects.get(pk=self.ended.pk)
+        self.assertEqual((seat.is_booked, seat.pinfl, seat.finished_count), (False, "", 1))
+        self.assertEqual(seat.last_finished_at, self.ended_session.finished_at)
+        self.ended_session.refresh_from_db()
+        mark = self.ended_session.meta["seat_release"]
+        self.assertEqual((mark["by"], mark["actor"], mark["seat"]["number"]), ("panel", self.admin.username, 1))
+
+    def test_enforcement_survives_releasing_the_last_seats(self):
+        """Hamma band joy panelda bo'shatilsa ham bron tekshiruvi O'CHMAYDI."""
+        ComputerBooking.objects.filter(pk__in=[self.busy.pk, self.absent.pk]).update(
+            is_booked=False, pinfl="", booked_at=None
+        )
+        bookings.release(self.ended)
+
+        self.assertFalse(ComputerBooking.objects.filter(is_booked=True).exists())
+        self.assertTrue(bookings.bookings_enforced(self.schedule))
+        with self.assertRaises(SeatNotBooked):
+            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=self.ended_pinfl)
+
+    def test_free_seating_keeps_the_finished_candidate_out(self):
+        """Erkin rejimda yakunlagan talabgor boshqa stolda qayta boshlay olmaydi."""
+        bookings.release(self.ended)
+        self.assertTrue(bookings.candidate_finished_here(self.schedule, self.ended_pinfl))
+
+    def test_absent_candidate_is_a_plain_release(self):
+        bookings.release(self.absent)
+
+        seat = ComputerBooking.objects.get(pk=self.absent.pk)
+        self.assertEqual((seat.is_booked, seat.finished_count), (False, 0))
+
+    def test_session_before_the_reassignment_is_not_counted_again(self):
+        """
+        Yakunlagan talabgor qayta biriktirildi, lekin kelmadi — eski
+        sessiyasi bu bronga tegishli emas va ikkinchi marta sanalmaydi.
+        """
+        from datetime import timedelta
+
+        ComputerBooking.objects.filter(pk=self.ended.pk).update(
+            booked_at=self.ended_session.finished_at + timedelta(minutes=5)
+        )
+        bookings.release(ComputerBooking.objects.get(pk=self.ended.pk))
+
+        seat = ComputerBooking.objects.get(pk=self.ended.pk)
+        self.assertEqual((seat.is_booked, seat.finished_count), (False, 0))
+        self.ended_session.refresh_from_db()
+        self.assertNotIn("seat_release", self.ended_session.meta)
+
+    def test_existing_release_mark_is_kept(self):
+        self.ended_session.meta = {"seat_release": {"by": "finish", "at": "x"}}
+        self.ended_session.save(update_fields=["meta"])
+
+        bookings.release(self.ended)
+
+        self.ended_session.refresh_from_db()
+        self.assertEqual(self.ended_session.meta["seat_release"]["by"], "finish")
+
+    # --- endpoint -------------------------------------------------------
+    def test_bulk_release_skips_the_candidate_in_exam(self):
+        from apps.proctoring.models import AuditLog
+
+        response = self._post({"ids": [self.ended.pk, self.busy.pk, self.absent.pk]})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()["data"]
+        self.assertEqual((data["released"], data["finished"]), (2, 1))
+        self.assertEqual([(row["id"], row["reason"]) for row in data["skipped"]], [(self.busy.pk, "in_exam")])
+        booked = set(ComputerBooking.objects.filter(is_booked=True).values_list("pk", flat=True))
+        self.assertEqual(booked, {self.busy.pk})
+        self.assertEqual(ComputerBooking.objects.get(pk=self.ended.pk).finished_count, 1)
+
+        audit = AuditLog.objects.get(meta__action="bulk_release")
+        self.assertEqual((audit.object_type, audit.object_id), ("ExamSchedule", str(self.schedule.pk)))
+        self.assertEqual((audit.meta["released"], audit.meta["finished"], audit.meta["skipped"]), (2, 1, 1))
+
+    def test_select_all_with_ended_filter_takes_only_ended_candidates(self):
+        response = self._post({"all": True}, f"?schedule={self.schedule.pk}&session_ended=true")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["released"], 1)
+        self.assertFalse(ComputerBooking.objects.get(pk=self.ended.pk).is_booked)
+        self.assertTrue(ComputerBooking.objects.get(pk=self.absent.pk).is_booked)
+
+    def test_selection_is_limited_to_the_given_schedule(self):
+        """"Filtrga mos hammasi" seans filtrisiz kelsa ham boshqa sessiya tegilmaydi."""
+        other_schedule = factories.make_schedule(zone=self.zone)
+        foreign, _ = bookings.assign(other_schedule, self.ended_pinfl, computer=self.pcs[0])
+
+        response = self._post({"all": True})
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["released"], 2)
+        self.assertTrue(ComputerBooking.objects.get(pk=foreign.pk).is_booked)
+
+    def test_schedule_and_selection_are_required(self):
+        response = self.client.post(self.URL, {"ids": [self.ended.pk]}, format="json")
+        self.assertEqual(response.status_code, 400, response.content)
+
+        response = self._post({})
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertTrue(ComputerBooking.objects.get(pk=self.ended.pk).is_booked)
+
+    def test_region_admin_cannot_release_another_region(self):
+        other_zone = factories.make_zone()
+        schedule = factories.make_schedule(zone=None)
+        foreign, _ = bookings.assign(
+            schedule, self.ended_pinfl, computer=factories.make_computer(zone=other_zone, number=1)
+        )
+        own, _ = bookings.assign(schedule, self.absent_pinfl, computer=self.pcs[2])
+        self.client.force_authenticate(factories.make_user(
+            permissions=["bookings.view", "bookings.manage"], region=self.region,
+        ))
+
+        response = self.client.post(
+            self.URL, {"schedule": schedule.pk, "ids": [foreign.pk, own.pk]}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["released"], 1)
+        self.assertTrue(ComputerBooking.objects.get(pk=foreign.pk).is_booked)
+        self.assertFalse(ComputerBooking.objects.get(pk=own.pk).is_booked)
+
+    def test_view_permission_cannot_release(self):
+        self.client.force_authenticate(factories.make_user(permissions=["bookings.view"]))
+        response = self._post({"ids": [self.ended.pk]})
+        self.assertEqual(response.status_code, 403)
+
+    def test_stats_and_filter_show_ended_but_booked_seats(self):
+        stats = self.client.get(
+            "/api/v1/computer-bookings/stats/", {"schedule": self.schedule.pk}
+        ).json()["data"]
+        self.assertEqual((stats["booked"], stats["ended_booked"]), (3, 1))
+
+        rows = self.client.get(
+            "/api/v1/computer-bookings/", {"schedule": self.schedule.pk, "session_ended": "true"}
+        ).json()["data"]
+        results = rows["results"] if isinstance(rows, dict) else rows
+        self.assertEqual([row["id"] for row in results], [self.ended.pk])
+
+    def test_single_release_audit_marks_the_finish(self):
+        from apps.proctoring.models import AuditLog
+
+        response = self.client.post(f"/api/v1/computer-bookings/{self.ended.pk}/release/")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["finished_count"], 1)
+        audit = AuditLog.objects.get(object_type="ComputerBooking", meta__action="release")
+        self.assertTrue(audit.meta["finished"])

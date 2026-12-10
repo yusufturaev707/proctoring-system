@@ -18,6 +18,8 @@ import MapIcon from '@mui/icons-material/GridOnRounded'
 import ListIcon from '@mui/icons-material/ViewListRounded'
 import SearchIcon from '@mui/icons-material/SearchRounded'
 import CloseIcon from '@mui/icons-material/CloseRounded'
+import PickIcon from '@mui/icons-material/ChecklistRounded'
+import EndedIcon from '@mui/icons-material/DoneAllRounded'
 
 import PageHeader from '../components/PageHeader'
 import ResourcePage from '../components/data/ResourcePage'
@@ -30,19 +32,21 @@ import { useUi } from '../context/UiContext'
 import { useAuth } from '../context/AuthContext'
 import { fromNow } from '../utils/labels'
 import {
-  IN_EXAM_HINT, Legend, SeatGrid, SeatPanel, ZoneRail, seatInExam, seatState,
+  ENDED_HINT, IN_EXAM_HINT, Legend, SeatGrid, SeatPanel, ZoneRail,
+  seatEnded, seatInExam, seatReleasable, seatState,
 } from '../components/bookings/SeatMap'
 import SessionComputersDialog from '../components/bookings/SessionComputersDialog'
 import { EmptyState } from '../components/feedback/States'
 import type { ReactNode } from 'react'
 import type { Theme } from '@mui/material/styles'
 import type { Seat } from '../components/bookings/SeatMap'
-import type { AppColumn, Option } from '../components/data/types'
+import type { AppColumn, BulkAction, Option } from '../components/data/types'
+import { STATUS_LABEL } from '../theme'
 import type { PaletteColorKey } from '../theme'
 import type { ApiRecord, Id } from '../types/api'
 
 type BookingView = 'map' | 'list'
-type BookingScope = 'all' | 'booked' | 'free' | 'broken'
+type BookingScope = 'all' | 'booked' | 'ended' | 'free' | 'broken'
 
 /** Talabgor dialogi rejimi: aniq bo'sh joyga yoki ko'chirish. */
 type AssignState = { seat: Seat; move?: never } | { move: Seat; seat?: never }
@@ -54,6 +58,26 @@ interface AssignPayload {
 }
 
 const PINFL_RE = /^\d{14}$/
+
+/** Jadvalda faqat bo'shatsa bo'ladigan qator tanlanadi (modul doimiysi — barqaror prop). */
+const isReleasableRow = ({ row }: { row: ApiRecord }) => seatReleasable(row)
+
+/**
+ * `bulk-release/` natijasi — bitta matn (jadval ham, xarita ham).
+ * Imtihondagi talabgorlar server tomonidan o'tkazib yuboriladi va bu
+ * jimgina yutilmaydi: administrator nechtasi qolganini ko'rishi kerak.
+ */
+const bulkReleaseMessage = ({ released = 0, finished = 0, skipped = [] }: ApiRecord): string =>
+  [
+    `${released} ta joy bo‘shatildi`,
+    finished ? `${finished} tasi yakun sifatida qayd etildi` : '',
+    skipped.length ? `${skipped.length} tasida talabgor imtihonda — tegilmadi` : '',
+  ].filter(Boolean).join(' · ')
+
+const BULK_RELEASE_NOTE =
+  'Imtihonni yakunlagan talabgorlar yakun sifatida qayd etiladi va shu sessiyaga qayta kira ' +
+  'olmaydi (kerak bo‘lsa qayta biriktiring). Hali kelmaganlarning biriktiruvi olib tashlanadi. ' +
+  'Imtihondagi talabgorlarning joyiga tegilmaydi.'
 
 /**
  * Kompyuter bronlari.
@@ -175,6 +199,8 @@ export default function ComputerBookings() {
   const scopeParams = ({
     all: {},
     booked: { is_booked: true },
+    // Server filtri (`session_ended`) — ommaviy "filtrga mos hammasi" ham shu qatorlarni oladi.
+    ended: { is_booked: true, session_ended: true },
     free: { is_booked: false, is_active: true },
     broken: { is_active: false },
   } satisfies Record<BookingScope, ApiRecord>)[scope]
@@ -234,6 +260,20 @@ export default function ComputerBookings() {
     ],
     [],
   )
+
+  // Ommaviy bo'shatish — asosan imtihonni yakunlagan, lekin joyi band
+  // qolgan talabgorlar uchun («Imtihoni tugagan» filtri + «hammasini tanlash»).
+  const bulkActions = useMemo((): BulkAction[] => [{
+    key: 'release',
+    label: 'Bo‘shatish',
+    icon: <ReleaseIcon />,
+    color: 'error',
+    confirmTitle: 'Joylarni bo‘shatish',
+    confirmLabel: 'Bo‘shatish',
+    description: (count) => `${count} ta joy bo‘shatiladi va keyingi talabgorlarga beriladi. ${BULK_RELEASE_NOTE}`,
+    run: bookingsApi.bulkRelease,
+    success: bulkReleaseMessage,
+  }], [])
 
   const headerActions = (
     <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -300,12 +340,19 @@ export default function ComputerBookings() {
       <ConfirmDialog
         open={Boolean(releasing)}
         title="Joyni bo‘shatish"
-        description="Talabgor bu kompyuterdan olib tashlanadi. U boshqa joyga biriktirilmaguncha JSHSHIR tekshiruvida «hech qaysi kompyuterga biriktirilmagan» deb qaytariladi."
+        description={
+          seatEnded(releasing)
+            ? `${ENDED_HINT}. Joy keyingi talabgorga beriladi, bo‘shatish yakun sifatida qayd etiladi; talabgor shu sessiyaga qayta kira olmaydi (kerak bo‘lsa qayta biriktiring).`
+            : 'Talabgor bu kompyuterdan olib tashlanadi. U boshqa joyga biriktirilmaguncha JSHSHIR tekshiruvida «hech qaysi kompyuterga biriktirilmagan» deb qaytariladi.'
+        }
         details={
           releasing ? (
             <Stack spacing={0.5}>
               <Detail label="Kompyuter" value={`${releasing.computer_label} · ${releasing.zone_name}`} />
               <Detail label="JSHSHIR" value={releasing.pinfl} mono />
+              {releasing.session_status && (
+                <Detail label="Sessiya" value={<StatusChip status={releasing.session_status} />} />
+              )}
             </Stack>
           ) : null
         }
@@ -384,6 +431,37 @@ export default function ComputerBookings() {
     </Alert>
   )
 
+  // Imtihon tugagan, joy band — keyingi talabgor bu stolga o'tira olmaydi.
+  // Ro'yxatda «Imtihoni tugagan» filtri + «hammasini tanlash» — ommaviy
+  // bo'shatishning eng qisqa yo'li; xaritada esa zal bo'yicha tanlanadi.
+  const endedCount = stats?.ended_booked ?? 0
+  const endedAlert = endedCount > 0 && (
+    <Alert
+      severity="warning"
+      icon={<EndedIcon />}
+      action={
+        canManage && !(view === 'list' && scope === 'ended') ? (
+          <Button
+            color="inherit"
+            size="small"
+            onClick={() => {
+              setScope('ended')
+              if (view !== 'list') setView('list')
+            }}
+          >
+            Ko‘rish va bo‘shatish
+          </Button>
+        ) : null
+      }
+    >
+      <strong>{endedCount} ta talabgor</strong> imtihonni yakunlagan, lekin joyi band qolgan (dasturdan
+      chiqildi yoki aloqa uzildi) — bu stollarga keyingi talabgorni biriktirib bo‘lmaydi.
+      {canManage && (view === 'list' && scope === 'ended'
+        ? ' Hammasini tanlab, «Bo‘shatish» ni bosing.'
+        : ' Ularni tanlab, bir martada bo‘shatish mumkin.')}
+    </Alert>
+  )
+
   if (view === 'map') {
     return (
       <>
@@ -402,6 +480,7 @@ export default function ComputerBookings() {
           {schedule && <StatsStrip stats={stats} />}
           {freeSeatingAlert}
           {brokenAlert}
+          {endedAlert}
           <BookingMap
             scheduleId={scheduleId}
             canManage={canManage}
@@ -438,6 +517,8 @@ export default function ComputerBookings() {
         staticParams={{ schedule: scheduleId, ...scopeParams }}
         toggleField="is_active"
         toggleLabel="Ishchi"
+        bulkActions={bulkActions}
+        isRowSelectable={isReleasableRow}
         filters={[
           ...regionZoneFilters({
             region: 'computer__zone__region', zone: 'computer__zone', regionOptions, zoneOptions,
@@ -476,6 +557,15 @@ export default function ComputerBookings() {
                   >
                     <ToggleButton value="all">Barchasi</ToggleButton>
                     <ToggleButton value="booked">Band</ToggleButton>
+                    <ToggleButton value="ended">
+                      {/* Telefonda besh segment 390 px ga sig'ishi uchun qisqa nom. */}
+                      <Tooltip title={ENDED_HINT}>
+                        <span>
+                          <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>Imtihoni tugagan</Box>
+                          <Box component="span" sx={{ display: { xs: 'inline', sm: 'none' } }}>Tugagan</Box>
+                        </span>
+                      </Tooltip>
+                    </ToggleButton>
                     <ToggleButton value="free">Bo‘sh</ToggleButton>
                     <ToggleButton value="broken">Buzilgan</ToggleButton>
                   </ToggleButtonGroup>
@@ -484,6 +574,7 @@ export default function ComputerBookings() {
             )}
             {freeSeatingAlert}
             {brokenAlert}
+            {endedAlert}
           </Stack>
         }
         actionsWidth={150}
@@ -511,11 +602,14 @@ export default function ComputerBookings() {
                     </IconButton>
                   </span>
                 </Tooltip>
-                <Tooltip title={seatInExam(row) ? IN_EXAM_HINT : 'Joyni bo‘shatish'}>
+                <Tooltip
+                  title={seatInExam(row) ? IN_EXAM_HINT : seatEnded(row) ? `Joyni bo‘shatish — ${ENDED_HINT.toLowerCase()}` : 'Joyni bo‘shatish'}
+                >
                   <span>
                     <IconButton
                       size="small"
                       aria-label="Joyni bo‘shatish"
+                      color={seatEnded(row) ? 'warning' : 'default'}
                       disabled={seatInExam(row)}
                       onClick={() => setReleasing(row)}
                     >
@@ -544,6 +638,13 @@ export default function ComputerBookings() {
  * KO'CHIRISH — ikki bosqichli: panelda «Boshqa joyga ko'chirish», keyin
  * xaritada bo'sh o'rindiqni bosish. Bo'sh joylar tebranadi, qolganlari
  * xiralashadi; binoni almashtirib boshqa zalga ham ko'chirish mumkin.
+ *
+ * OMMAVIY BO'SHATISH — «Tanlash» rejimi: band o'rindiqlar bosib belgilanadi
+ * (imtihondagi talabgor joyi va bo'sh joylar xira, tanlanmaydi), pastda
+ * yopishqoq amallar paneli. Asosiy holat — imtihoni tugagan, lekin joyi band
+ * qolgan talabgorlar: zal banneri ularni bir bosishda belgilab beradi.
+ * Tanlov bino va seans almashganda tozalanadi — boshqa zalning ko'rinmaydigan
+ * o'rindiqlariga amal qilinmasligi uchun.
  */
 interface BookingMapProps {
   scheduleId: number
@@ -560,12 +661,17 @@ function BookingMap({
   scheduleId, canManage, busy, onAssign, onMove, onRelease, onToggleActive, onGenerate,
 }: BookingMapProps) {
   const { notify, notifyError } = useUi()
+  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const [selectedId, setSelectedId] = useState<Id | null>(null)
   const [moveFrom, setMoveFrom] = useState<Seat | null>(null)
   const [highlightId, setHighlightId] = useState<Id | null>(null)
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
+  // Ommaviy bo'shatish: tanlash rejimi va belgilangan o'rindiqlar.
+  const [pickMode, setPickMode] = useState(false)
+  const [picked, setPicked] = useState<ReadonlySet<Id>>(() => new Set())
+  const [confirmPick, setConfirmPick] = useState(false)
 
   const zonesQuery = useQuery({
     queryKey: ['computer-bookings', 'zones', scheduleId],
@@ -621,7 +727,54 @@ function BookingMap({
   useEffect(() => {
     setSelectedId(null)
     setMoveFrom(null)
+    setPickMode(false)
   }, [scheduleId])
+  // Belgilar faqat ko'rinib turgan zalga tegishli.
+  useEffect(() => {
+    setPicked(new Set())
+    setConfirmPick(false)
+  }, [scheduleId, zoneId])
+
+  // Belgilangan, HALI HAM bo'shatsa bo'ladigan o'rindiqlar: xarita 30 s da
+  // yangilanadi va shu orada talabgor imtihonni boshlagan yoki joy boshqa
+  // yo'l bilan bo'shagan bo'lishi mumkin — ular yuborilmaydi.
+  const pickedSeats = useMemo(() => seats.filter((seat) => picked.has(seat.id) && seatReleasable(seat)), [seats, picked])
+  const endedSeats = useMemo(() => seats.filter(seatEnded), [seats])
+  const releasableSeats = useMemo(() => seats.filter(seatReleasable), [seats])
+
+  const startPick = (preselect: Seat[] = []) => {
+    setMoveFrom(null)
+    setSelectedId(null)
+    setHighlightId(null)
+    setPicked(new Set(preselect.map((seat) => seat.id)))
+    setPickMode(true)
+  }
+  const exitPick = useCallback(() => {
+    setPickMode(false)
+    setPicked(new Set())
+    setConfirmPick(false)
+  }, [])
+
+  // Esc — tanlashdan chiqish (tasdiq oynasi ochiq bo'lsa u o'zi yopiladi).
+  useEffect(() => {
+    if (!pickMode || confirmPick) return undefined
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') exitPick()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [pickMode, confirmPick, exitPick])
+
+  const releaseMany = useMutation({
+    mutationFn: (ids: Id[]) => bookingsApi.bulkRelease({ ids, params: { schedule: scheduleId } }),
+    retry: false,
+    onSuccess: (result) => {
+      notify(bulkReleaseMessage(result), result.skipped?.length ? 'warning' : 'success')
+      exitPick()
+      queryClient.invalidateQueries({ queryKey: ['computer-bookings'] })
+    },
+    onError: notifyError,
+  })
 
   const counts = useMemo(() => {
     const result = { free: 0, booked: 0, broken: 0 }
@@ -635,6 +788,20 @@ function BookingMap({
   }, [seats])
 
   const handleSelect = (seat: Seat) => {
+    if (pickMode) {
+      if (!seatReleasable(seat)) {
+        notify(seatInExam(seat) ? IN_EXAM_HINT : 'Bu joy bo‘sh — bo‘shatadigan narsa yo‘q', 'info')
+        return
+      }
+      setPicked((prev) => {
+        const next = new Set(prev)
+        if (next.has(seat.id)) next.delete(seat.id)
+        else next.add(seat.id)
+        return next
+      })
+      setHighlightId(null)
+      return
+    }
     if (moveFrom) {
       if (seat.id === moveFrom.id) return
       if (seatState(seat) !== 'free') {
@@ -755,9 +922,39 @@ function BookingMap({
                 ),
               }}
             />
+            {canManage && (
+              <Tooltip title="Band joylarni belgilab, bir martada bo‘shatish">
+                <span>
+                  <Button
+                    variant={pickMode ? 'contained' : 'tonal'}
+                    startIcon={<PickIcon />}
+                    disabled={!seats.length}
+                    onClick={() => (pickMode ? exitPick() : startPick())}
+                    aria-pressed={pickMode}
+                    sx={{ flexShrink: 0 }}
+                  >
+                    Tanlash
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
           </Stack>
 
           <Legend counts={counts} />
+
+          {canManage && !pickMode && endedSeats.length > 0 && (
+            <Alert
+              severity="warning"
+              icon={<EndedIcon />}
+              action={
+                <Button color="inherit" size="small" onClick={() => startPick(endedSeats)}>
+                  Tanlab bo‘shatish
+                </Button>
+              }
+            >
+              Bu zalda <strong>{endedSeats.length} ta</strong> talabgor imtihonni yakunlagan, lekin joyi band qolgan.
+            </Alert>
+          )}
 
           {moveFrom && (
             <Alert
@@ -795,17 +992,41 @@ function BookingMap({
               onSelect={handleSelect}
               moveMode={Boolean(moveFrom)}
               highlightId={highlightId}
+              pickMode={pickMode}
+              picked={picked}
+              canPick={seatReleasable}
             />
           )}
           {seatsQuery.isFetching && !seatsQuery.isLoading && (
             <LinearProgress sx={{ borderRadius: 999, height: 3 }} />
           )}
+          {pickMode && (
+            <PickBar
+              count={pickedSeats.length}
+              endedCount={endedSeats.length}
+              releasableCount={releasableSeats.length}
+              busy={releaseMany.isPending}
+              onPickEnded={() => setPicked(new Set(endedSeats.map((seat) => seat.id)))}
+              onPickAll={() => setPicked(new Set(releasableSeats.map((seat) => seat.id)))}
+              onClear={() => setPicked(new Set())}
+              onRelease={() => setConfirmPick(true)}
+              onClose={exitPick}
+            />
+          )}
         </Stack>
       </Card>
       )}
 
+      <BulkReleaseDialog
+        open={confirmPick && pickedSeats.length > 0}
+        seats={pickedSeats}
+        loading={releaseMany.isPending}
+        onConfirm={() => releaseMany.mutate(pickedSeats.map((seat) => seat.id))}
+        onClose={() => setConfirmPick(false)}
+      />
+
       <SeatPanel
-        seat={moveFrom ? null : selected}
+        seat={moveFrom || pickMode ? null : selected}
         zoneName={zone?.zone_name}
         canManage={canManage}
         busy={busy}
@@ -819,6 +1040,156 @@ function BookingMap({
         onToggleActive={onToggleActive}
       />
     </Box>
+  )
+}
+
+/**
+ * Tanlash rejimining amallar paneli (MD3 contextual action bar).
+ *
+ * Zal kartasining PASTIDA yopishqoq (`sticky`): 500 o'rindiqli zalni
+ * aylantirib belgilayotgan administrator amalni qidirib yuqoriga
+ * qaytmasligi kerak. Tezkor tanlovlar — «Imtihoni tugaganlar» (asosiy
+ * holat) va «Barcha band» (imtihondagilarsiz).
+ */
+interface PickBarProps {
+  count: number
+  endedCount: number
+  releasableCount: number
+  busy: boolean
+  onPickEnded: () => void
+  onPickAll: () => void
+  onClear: () => void
+  onRelease: () => void
+  onClose: () => void
+}
+
+function PickBar({
+  count, endedCount, releasableCount, busy, onPickEnded, onPickAll, onClear, onRelease, onClose,
+}: PickBarProps) {
+  return (
+    <Paper
+      elevation={0}
+      role="toolbar"
+      aria-label="Tanlangan joylar bilan amallar"
+      sx={(theme: Theme) => ({
+        position: 'sticky',
+        bottom: { xs: 8, sm: 16 },
+        zIndex: 2,
+        p: 1,
+        pl: 0.5,
+        borderRadius: `${theme.shapes.lg}px`,
+        bgcolor: 'm3.secondaryContainer',
+        color: 'm3.onSecondaryContainer',
+        boxShadow: theme.shadows[6],
+      })}
+    >
+      <Stack direction="row" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+        <IconButton aria-label="Tanlashdan chiqish (Esc)" onClick={onClose} sx={{ color: 'inherit' }}>
+          <CloseIcon />
+        </IconButton>
+        <Box sx={{ minWidth: 0, flex: '1 1 180px' }}>
+          <Typography variant="titleSmall" component="div" noWrap>
+            {count ? `${count} ta joy tanlandi` : 'Joylarni tanlang'}
+          </Typography>
+          <Typography variant="bodySmall" component="div" sx={{ opacity: 0.8 }} noWrap>
+            Band o‘rindiqni bosing · imtihondagi talabgor joyi tanlanmaydi
+          </Typography>
+        </Box>
+        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+          <Button size="small" color="inherit" startIcon={<EndedIcon />} disabled={!endedCount} onClick={onPickEnded}>
+            Imtihoni tugaganlar ({endedCount})
+          </Button>
+          <Button size="small" color="inherit" disabled={!releasableCount} onClick={onPickAll}>
+            Barcha band ({releasableCount})
+          </Button>
+          <Button size="small" color="inherit" disabled={!count} onClick={onClear}>
+            Tozalash
+          </Button>
+        </Stack>
+        <Button
+          variant="contained"
+          color="error"
+          startIcon={<ReleaseIcon />}
+          disabled={!count || busy}
+          onClick={onRelease}
+          sx={{ ml: { sm: 'auto' } }}
+        >
+          Bo‘shatish{count ? ` (${count})` : ''}
+        </Button>
+      </Stack>
+    </Paper>
+  )
+}
+
+/**
+ * Ommaviy bo'shatish tasdig'i — NIMA bo'lishini tarkibi bilan aytadi:
+ * imtihoni tugaganlar yakun sifatida qayd etiladi (qayta kira olmaydi),
+ * hali kelmaganlarning esa faqat biriktiruvi olinadi. Ro'yxat — qaysi
+ * stollar ekani (raqam va JSHSHIR), tasodifiy belgi ko'zdan qochmasin.
+ */
+interface BulkReleaseDialogProps {
+  open: boolean
+  seats: Seat[]
+  loading: boolean
+  onConfirm: () => void
+  onClose: () => void
+}
+
+const DIALOG_SEAT_LIMIT = 60
+
+function BulkReleaseDialog({ open, seats, loading, onConfirm, onClose }: BulkReleaseDialogProps) {
+  const ended = seats.filter(seatEnded).length
+  const absent = seats.length - ended
+  return (
+    <ConfirmDialog
+      open={open}
+      title="Joylarni bo‘shatish"
+      description={
+        <Stack spacing={0.75}>
+          <span><strong>{seats.length} ta joy</strong> bo‘shatiladi va keyingi talabgorlarga beriladi.</span>
+          {ended > 0 && (
+            <span>
+              Imtihoni tugagan <strong>{ended} ta</strong> talabgor yakun sifatida qayd etiladi — ular shu
+              sessiyaga qayta kira olmaydi (kerak bo‘lsa qayta biriktiring).
+            </span>
+          )}
+          {absent > 0 && (
+            <span>
+              <strong>{absent} ta</strong> talabgor hali kelmagan — biriktiruvi olib tashlanadi.
+            </span>
+          )}
+        </Stack>
+      }
+      details={
+        <Box sx={{ maxHeight: 200, overflowY: 'auto' }}>
+          <Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.75}>
+            {seats.slice(0, DIALOG_SEAT_LIMIT).map((seat) => (
+              <Tooltip key={seat.id} title={seat.session_status ? `${seat.computer_label} · ${STATUS_LABEL[seat.session_status] || seat.session_status}` : seat.computer_label}>
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={seatEnded(seat) ? 'warning' : 'default'}
+                  label={
+                    <span>
+                      <strong>{seat.computer_number ?? seat.inventory_code}</strong>
+                      <Box component="span" sx={{ fontFamily: 'monospace', ml: 0.75 }}>{seat.pinfl}</Box>
+                    </span>
+                  }
+                />
+              </Tooltip>
+            ))}
+            {seats.length > DIALOG_SEAT_LIMIT && (
+              <Chip size="small" label={`yana ${seats.length - DIALOG_SEAT_LIMIT} ta`} />
+            )}
+          </Stack>
+        </Box>
+      }
+      confirmLabel={`Bo‘shatish (${seats.length})`}
+      color="error"
+      loading={loading}
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />
   )
 }
 

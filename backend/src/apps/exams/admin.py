@@ -112,7 +112,7 @@ class ComputerBookingAdmin(admin.ModelAdmin):
                 )
         elif not pinfl and previous:
             try:
-                bookings.release(obj)
+                bookings.release(obj, user=request.user, by="admin")
             except DomainError as exc:
                 # Talabgor imtihonda (`SeatInUse`) — joy band qoladi.
                 self.message_user(
@@ -124,7 +124,7 @@ class ComputerBookingAdmin(admin.ModelAdmin):
         released = skipped = 0
         for booking in queryset.filter(is_booked=True):
             try:
-                bookings.release(booking)
+                bookings.release(booking, user=request.user, by="admin")
             except DomainError:
                 # Imtihondagi talabgorning joyi — faqat sessiya orqali.
                 skipped += 1

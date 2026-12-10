@@ -385,6 +385,17 @@ dan. `FACE_MATCH_THRESHOLD` (42) — faqat sozlama kelmaganda.
   `_verified_score` — `face/verify/` ga ketgani. Foizni QAYTARMANG.
 * **Hujjat tasdig'ida faqat «Davom etish»** (sarlavha, matn, "Rad etish"
   yo'q — 1366x768 da rasmni siqardi). `_on_reject` kodi va endpoint joyida.
+  Tugma KATTA (64 px, 22 px qalin, bosh harf bilan — yoshi katta operator
+  uchun; `primary_button_style(64, font_size=22)`).
+* **Yuz tasdiqlanganda — «Shaxs tasdiqlandi» MODAL OYNASI**
+  (`ui/dialogs/verified_dialog.py:IdentityVerifiedDialog`, MD3: belgi
+  chiziladi, ism, o'zi yopiladi `AUTO_CLOSE_MS`; bosish/Enter yopadi), yon
+  ustundagi "Yuz tasdiqlandi" xabar bloki OLIB TASHLANGAN (foydalanuvchi
+  qarori — QAYTARMANG). `show()`, `exec()` emas: `exam/access/` darhol
+  ketadi, javobdan keyingi qadam (imtihonga o'tish yoki tasdiq kartasi)
+  oyna `MIN_VISIBLE_MS` ko'ringach (`FaceIDPage._after_verified`;
+  `cleanup` / `_reset_matching_state` avlodni oshirib bekor qiladi). Yuz
+  tekshiruvi o'chiq profilda oyna YO'Q ("tasdiqlandi" yolg'on bo'lardi).
 * **"Yuz yo'q" / "bir nechta yuz" — epizod, kadr EMAS**
   (`services/face_presence.py:FaceEpisodes`, AI o'chiq yo'l). Qoida AI
   qatlamidagi bilan bir xil (`config.proctoring.temporal`): `no_face_warn_s`
@@ -976,6 +987,33 @@ Bo'shatish yakun bilan BITTA tranzaksiyada (`session._release_seat` →
 **`finished_count` / `last_finished_at` `bookings_enforced` ga KIRADI** —
 aks holda oxirgi talabgor yakunlagach tekshiruv jimgina o'chardi.
 
+**«Band» qatorida qolgan sessiyalar (imtihon tugagan, joy band) — panelda
+qo'lda bo'shatiladi, YAKUN sifatida** (`bookings._release_locked`;
+`release/`, `bulk-release/`, Django admin — bitta qoida): talabgorning shu
+bronidan KEYIN yakunlangan sessiyasi bo'lsa (`_ended_on_booking`:
+`finished_at >= booked_at`) — `finished_count`/`last_finished_at` +
+sessiyada `meta.seat_release` (`by: panel|admin`, `actor`; bor bo'lsa
+tegilmaydi); kelmagan talabgor — oddiy `_clear`. Izsiz bo'shatishni
+QAYTARMANG: yakunlaganlarning joyi shu yo'l bilan bo'shasa
+`bookings_enforced` jimgina o'chardi, erkin rejimda esa talabgor boshqa
+stolda qayta boshlardi (`candidate_finished_here`); ikkala rejimda qayta
+kirish — administrator qayta biriktirsa.
+
+* **`bulk-release/`** (`{"schedule", "ids"}` yoki `{"schedule", "all":
+  true}` + ro'yxat query'si, `BulkSelectionMixin`): `schedule` MAJBURIY,
+  tanlov unga qisqartiriladi; BITTA tranzaksiya, qatorlar ID tartibida
+  qulflanadi, sessiyalar bitta so'rovda (`_sessions_by_pinfl`);
+  imtihondagi talabgor — `skipped` (`in_exam`), xato emas;
+  ≤ `BULK_RELEASE_LIMIT` (2000); audit bitta (`ExamSchedule`,
+  `bulk_release`). Javob `released`/`finished`/`skipped`.
+* Filtr `?session_ended=true` (band + oxirgi sessiya yakunlangan,
+  `get_queryset` da — "filtrga mos hammasi" ham shuni oladi) va
+  `stats.ended_booked`. Panel: ogohlantirish, ro'yxatda «Imtihoni tugagan»
+  + ommaviy amal (`isRowSelectable` = `SeatMap.seatReleasable`), xaritada
+  «Tanlash» rejimi (`SeatGrid pickMode/picked/canPick`, yopishqoq
+  `PickBar`, tasdiqda tarkib — tugaganlar/kelmaganlar). «Sahifani yopish»
+  dagi ochiq sessiya bu yerga tushmaydi — avval chetlashtiriladi.
+
 Ruxsatlar: `bookings.view` / `bookings.manage`
 (`exams.0007_booking_permissions`). Tashqi tizim JWT bilan kiradi.
 
@@ -1529,15 +1567,27 @@ yashiradi — o'z hisobini yuritmaydi (qayta ishga tushsa yo'qotardi).
 nazoratchi zalda mashinani raqam bilan qidiradi, imtihon sahifasida esa
 sarlavha yo'q. Yashil yarim shaffof kapsula + oq chiziq (oq va to'q test
 sahifasida ham ko'rinadi), `WA_TransparentForMouseEvents` — ostidagi test
-bosiladi. Raqam yo'q — inventar kodi, biriktirilmagan — yashirin
-(`SeatBadge` qoidasi). Snackbar uning USTIGA ko'tariladi
-(`Snackbar.bottom_inset`).
+bosiladi. Raqam "№" SIZ va yirik (36 px, «KOMPYUTER» yorlig'i ustida;
+foydalanuvchi qarori), kenglik ≥ `_MIN_WIDTH`. Raqam yo'q — inventar kodi,
+biriktirilmagan — yashirin (`SeatBadge` qoidasi; sarlavhadagi `SeatBadge`
+da "№" qoladi). Snackbar raqam VA uning ustidagi kamera oynasidan yuqoriga
+ko'tariladi (`ExamWebViewPage._update_message_inset`,
+`CameraPreview.home_extent` / `placement_changed`). Raqam va kamera
+shriftida oila ANIQ (`setFamilies`) — `QPainter.setFont` oilani vidjet
+shriftidan olardi va o'lchov bilan chizish farq qilardi.
 
-**Talabgorning o'z kamerasi — pastki O'NGDA suzuvchi oyna**
+**Talabgorning o'z kamerasi — kompyuter raqami USTIDA suzuvchi oyna**
 (`ui/widgets/camera_preview.py:CameraPreview`, `Setting.is_exam_camera_preview`
 standart YOQIQ → `face.preview_in_exam`): talabgor yuzi kadrda ko'rinib
 turganini o'zi ko'radi. Ko'zgu (chap-o'ng almashgan), kamera nisbatida,
-kesilmagan; amallar tugmasi USTIDA. **ALOHIDA OYNA, skrinshot va ekran
+kesilmagan. **Uy joyi — raqam kapsulasi** (`dock=ExamWebViewPage._seat_dock`,
+foydalanuvchi qarori): ochiq oyna kapsula ustida, chap cheti bir tekisda
+(`DOCK_GAP`); «—» bilan yig'ilgan dumaloq tugma (`COLLAPSED_SIZE`) kapsula
+ustida MARKAZDA va SURILMAYDI; bosilsa oyna yana raqam ustida ochiladi
+(surilgan joy yig'ishda unutiladi). Raqamsiz mashinada (kapsula yashirin) —
+ochiq oyna ham, yig'ilgan tugma ham PASTKI CHAP burchakda (`margin` chetdan;
+foydalanuvchi qarori): kamera doim chapda, pastki o'ng — faqat amallar
+tugmasi; snackbar baribir kameradan yuqorida (`home_extent`). **ALOHIDA OYNA, skrinshot va ekran
 yozuviga TUSHMAYDI**: asosiy oynaga tegishli `Qt.Tool` oyna +
 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` (`exclude_from_capture`,
 har yangi HWND'ga `showEvent` da) — skrinshotda (`grabWindow`) ham, GDI
@@ -1551,8 +1601,8 @@ uchun ular ko'ringanda yashirinadi (`ExamWebViewPage._preview_obscured`,
 taymerda: "Sahifa ochilmoqda", kutish qoplamasi, ochilgan menyu —
 `ExamActionMenu.is_open`, modal dialog); yangi qoplama/menyu qo'shsangiz —
 shu ro'yxatga. Koordinatalar ekranda, chegara va joy SAHIFAGA nisbatan
-(`_area`). Suriladi (joyi sahifaning o'ng/pastki chetidan masofa sifatida
-saqlanadi), «—» bilan dumaloq tugmaga yig'iladi. Oynada FAQAT
+(`_area`). Ochiq oyna suriladi (joyi sahifaning o'ng/pastki chetidan masofa
+sifatida saqlanadi), yig'ilgani — yo'q. Oynada FAQAT
 tasvir — ball, ramka, "yuz topildi" belgisi QO'SHMANG (FaceID foizi
 yashirilganining sababi). Kadr kamerani OCHMAYDI: manba
 `ExamWebViewPage._preview_frame` (supervisor yoki FaceID ishchisi,
@@ -2032,9 +2082,24 @@ qo'shimcha qatlam; AI qismi faqat `services/monitoring.py` buferiga yozadi.
 | Login ekrani | — | `.env` `BLOCKED_HOTKEYS` (server ro'yxati hali yo'q) |
 | Login | `client/handshake/` | global standart (`get_client_config()`) |
 | "Davom etish" | `client/exam/config/?exam=` | **imtihonning o'z profili** |
+| JSHSHIR sahifasidagi «Yangilash» | handshake + `client/exam/config/?exam=` | **imtihonning o'z profili** (olinmasa — oldingisi, global EMAS) |
 
 Uchinchi qadamsiz client global, server imtihon profilini ishlatardi.
-`MainWindow._on_exam_selected` `lockdown.apply` ni qayta chaqiradi.
+`MainWindow._apply_exam_profile` (`_on_exam_selected` va
+`CandidatePage.config_reloaded`) `lockdown.apply` va detektor sozlamasini
+qayta qo'llaydi.
+
+**JSHSHIR sahifasida «Yangilash»** (`CandidatePage.reload_all`,
+`_reload_context`; foydalanuvchi qarori): qidiruv kartasi sarlavhasida
+(`icons.TonalRefreshButton`), sahifa sarlavhasida EMAS; talabgor topilganda
+sarlavha bilan yig'iladi. Handshake (`refresh_machine=True`) + tanlangan
+imtihon profili bitta fon chaqiruvida, qoplama ostida (config fon
+thread'ida almashadi — shu oraliqda qidiruv yo'q); tanlangan test yangi
+ro'yxatdagi nusxaga almashadi, ko'rsatilgan natija kartasi yopiladi (bron
+eskirgan bo'lishi mumkin), kiritilgan raqam qoladi. Xabar — eng jiddiy
+muammo (mashina → test yo'q/yopiq → profil → kamera muddati), aks holda
+«Maʼlumotlar yangilandi». `refresh()` kechikkan javobni tashlaydi
+(`_reload_seq`).
 
 `proctoring/policy.py:check_readiness` — sof funksiya: **to'siq** (siyosat
 ochiq talab qilgan narsa yo'q: `primary_required`, `secondary_required`,

@@ -22,6 +22,8 @@ import LockIcon from '@mui/icons-material/LockOutlined'
 import BackIcon from '@mui/icons-material/ArrowBackRounded'
 import ChevronIcon from '@mui/icons-material/ChevronRightRounded'
 import RegionIcon from '@mui/icons-material/MapOutlined'
+import CheckIcon from '@mui/icons-material/CheckRounded'
+import DoneAllIcon from '@mui/icons-material/DoneAllRounded'
 
 import { STATUS_LABEL } from '../../theme'
 import { fromNow } from '../../utils/labels'
@@ -81,6 +83,9 @@ export const seatState = (seat: Seat): SeatState => {
   return seat.is_booked ? 'booked' : 'free'
 }
 
+/** Yakunlangan sessiya holatlari (`ExamSession.TERMINAL_STATUSES`). */
+const ENDED_STATUSES = ['finished', 'terminated', 'expired']
+
 /**
  * Talabgor HOZIR IMTIHONDA — sessiyasi yakunlanmagan.
  *
@@ -91,10 +96,26 @@ export const seatState = (seat: Seat): SeatState => {
  * himoya esa serverda.
  */
 export const seatInExam = (seat: Seat | null | undefined) =>
-  Boolean(seat?.is_booked && seat.session_status
-    && !['finished', 'terminated', 'expired'].includes(seat.session_status))
+  Boolean(seat?.is_booked && seat.session_status && !ENDED_STATUSES.includes(seat.session_status))
 
 export const IN_EXAM_HINT = 'Talabgor imtihonda — joyni bo‘shatib ham, ko‘chirib ham bo‘lmaydi'
+
+/**
+ * Talabgor imtihonni YAKUNLAGAN, lekin joy hali band (dasturdan chiqildi
+ * yoki aloqa uzilib sessiya muddati tugadi — `release_after_session`
+ * faqat «Yakunlash» va chetlashtirishda bo'shatadi). Server bunday
+ * bo'shatishni YAKUN sifatida qayd etadi (`finished_count`) — serverdagi
+ * `?session_ended=true` filtri bilan bir xil shart.
+ */
+export const seatEnded = (seat: Seat | null | undefined) =>
+  Boolean(seat?.is_booked && seat.session_status && ENDED_STATUSES.includes(seat.session_status))
+
+/** Panel bo'shata oladigan joy: band va talabgor imtihonda EMAS. */
+export const seatReleasable = (seat: Seat | null | undefined) =>
+  Boolean(seat?.is_booked && !seatInExam(seat))
+
+export const ENDED_HINT =
+  'Talabgor imtihonni yakunlagan, lekin joy band qolgan (dasturdan chiqildi yoki aloqa uzildi)'
 
 /** Talabgor KELDIMI — sessiya holatidan (FaceID'dan o'tgan bo'lsa). */
 const ARRIVAL: Record<string, string> = {
@@ -103,6 +124,9 @@ const ARRIVAL: Record<string, string> = {
   face_check: 'active',
   technical_problem: 'active',
   finished: 'done',
+  // Aloqa uzilib muddati tugagan — imtihon baribir TUGAGAN. Ilgari
+  // nuqtasiz edi va o'rindiq "hali kelmagan" bo'lib ko'rinardi.
+  expired: 'done',
   terminated: 'stopped',
 }
 
@@ -406,6 +430,10 @@ export function Legend({ counts }: { counts: Partial<Record<CountKey, number>> }
         <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: 'success.main' }} />
         <Typography variant="body2" color="text.secondary">Talabgor keldi</Typography>
       </Stack>
+      <Stack direction="row" spacing={0.75} alignItems="center">
+        <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: 'info.main' }} />
+        <Typography variant="body2" color="text.secondary">Imtihon tugagan</Typography>
+      </Stack>
     </Stack>
   )
 }
@@ -509,12 +537,14 @@ const seatTooltip = (seat: Seat, state: SeatState) => [
 interface SeatTileProps {
   seat: Seat
   selected: boolean
+  /** Ommaviy tanlovda belgilangan — burchakda belgi (`.seat-check`). */
+  checked: boolean
   dimmed: boolean
   pulse: boolean
   onSelect: (seat: Seat) => void
 }
 
-const SeatTile = memo(function SeatTile({ seat, selected, dimmed, pulse, onSelect }: SeatTileProps) {
+const SeatTile = memo(function SeatTile({ seat, selected, checked, dimmed, pulse, onSelect }: SeatTileProps) {
   const state = seatState(seat)
   const Icon = SEAT_ICON[state]
   const arrival = ARRIVAL[seat.session_status]
@@ -536,6 +566,7 @@ const SeatTile = memo(function SeatTile({ seat, selected, dimmed, pulse, onSelec
         {Icon && <Icon className="seat-icon" fontSize="inherit" />}
       </span>
       {arrival && <span className="seat-dot" data-arrival={arrival} />}
+      {checked && <span className="seat-check"><CheckIcon fontSize="inherit" /></span>}
     </button>
   )
 })
@@ -624,6 +655,13 @@ function seatStyles(theme: Theme, size: SeatSize, rowWidth: number): SystemStyle
     },
     '& .seat-dot[data-arrival="active"]': { bgcolor: theme.palette.success.main },
     '& .seat-dot[data-arrival="done"]': { bgcolor: theme.palette.info.main },
+    // Ommaviy tanlov belgisi — chap yuqori burchakda (o'ngda kelish nuqtasi).
+    '& .seat-check': {
+      position: 'absolute', top: 1, left: -4, width: 20, height: 20, borderRadius: '50%',
+      display: 'grid', placeItems: 'center', fontSize: 15,
+      color: theme.palette.primary.contrastText, bgcolor: theme.palette.primary.main,
+      border: `2px solid ${theme.palette.background.paper}`,
+    },
   }
 }
 
@@ -697,9 +735,20 @@ export interface SeatGridProps {
   onSelect: (seat: Seat) => void
   moveMode?: boolean
   highlightId?: Id | null
+  /**
+   * Ommaviy tanlov rejimi: `picked` dagilar belgilanadi, `canPick` dan
+   * o'tmaganlari xiralashadi (ko'chirish rejimidagi naqsh). Tanlov
+   * `Set` — o'rindiqqa faqat o'zining `boolean` i boradi, ya'ni bitta
+   * bosishda faqat O'SHA o'rindiq qayta chiziladi (`memo`).
+   */
+  pickMode?: boolean
+  picked?: ReadonlySet<Id>
+  canPick?: (seat: Seat) => boolean
 }
 
-export function SeatGrid({ seats, selectedId, onSelect, moveMode, highlightId }: SeatGridProps) {
+export function SeatGrid({
+  seats, selectedId, onSelect, moveMode, highlightId, pickMode, picked, canPick,
+}: SeatGridProps) {
   const theme = useTheme()
   const xs = useMediaQuery(theme.breakpoints.down('sm'))
   const size = useMemo(
@@ -748,12 +797,29 @@ export function SeatGrid({ seats, selectedId, onSelect, moveMode, highlightId }:
 
   const renderSeat = (seat: Seat | null, index: number) => {
     if (!seat) return <span key={`gap-${index}`} className="seat-gap" />
+    if (pickMode) {
+      const checked = Boolean(picked?.has(seat.id))
+      return (
+        <SeatTile
+          key={seat.id}
+          seat={seat}
+          selected={checked}
+          checked={checked}
+          // Tanlab bo'lmaydigan joy (bo'sh, talabgor imtihonda) xira —
+          // administrator nimani bosish mumkinligini bir qarashda ko'radi.
+          dimmed={Boolean(canPick && !canPick(seat) && !checked)}
+          pulse={seat.id === highlightId}
+          onSelect={select}
+        />
+      )
+    }
     const target = moveMode && seatState(seat) === 'free'
     return (
       <SeatTile
         key={seat.id}
         seat={seat}
         selected={seat.id === selectedId}
+        checked={false}
         // Ko'chirish rejimida faqat bo'sh joylar "tirik": qolganlari
         // xiralashadi, bo'shlar esa tebranadi — tanlash kerak bo'lgan
         // narsa o'zi ko'zga tashlanadi.
@@ -916,7 +982,15 @@ export function SeatPanel({
             </Alert>
           )}
 
-          {state === 'broken_booked' && !seatInExam(seat) && (
+          {seatEnded(seat) && (
+            <Alert severity="warning" icon={<DoneAllIcon />}>
+              {ENDED_HINT}. Bo‘shatsangiz yakun sifatida qayd etiladi va joy keyingi talabgorga
+              beriladi; talabgor shu sessiyaga qayta kira olmaydi (kerak bo‘lsa qayta biriktiring).
+            </Alert>
+          )}
+
+          {/* Imtihoni tugagan talabgorni ko'chirishdan foyda yo'q — u bo'shatiladi. */}
+          {state === 'broken_booked' && !seatInExam(seat) && !seatEnded(seat) && (
             <Alert severity="error" icon={<WarningIcon />}>
               Kompyuter buzilgan — imtihon kuni client bu talabgorni qabul qilmaydi. Uni boshqa bo‘sh
               joyga ko‘chiring.
@@ -953,26 +1027,50 @@ export function SeatPanel({
               )}
 
               {(state === 'booked' || state === 'broken_booked') && (
-                <Stack spacing={1}>
-                  <Button
-                    variant={state === 'broken_booked' ? 'contained' : 'outlined'}
-                    color={state === 'broken_booked' ? 'error' : 'primary'}
-                    size="large"
-                    startIcon={<MoveIcon />}
-                    disabled={busy || seatInExam(seat)}
-                    onClick={() => onStartMove(seat)}
-                  >
-                    Boshqa joyga ko‘chirish
-                  </Button>
-                  <Button
-                    color="inherit"
-                    startIcon={<ReleaseIcon />}
-                    disabled={busy || seatInExam(seat)}
-                    onClick={() => onRelease(seat)}
-                  >
-                    Joyni bo‘shatish
-                  </Button>
-                </Stack>
+                seatEnded(seat) ? (
+                  // Imtihon tugagan joyda asosiy amal — BO'SHATISH: ko'chirish
+                  // yakunlagan talabgorga yangi stol band qilib qo'yardi.
+                  <Stack spacing={1}>
+                    <Button
+                      variant="contained"
+                      size="large"
+                      startIcon={<ReleaseIcon />}
+                      disabled={busy}
+                      onClick={() => onRelease(seat)}
+                    >
+                      Joyni bo‘shatish
+                    </Button>
+                    <Button
+                      color="inherit"
+                      startIcon={<MoveIcon />}
+                      disabled={busy}
+                      onClick={() => onStartMove(seat)}
+                    >
+                      Boshqa joyga ko‘chirish
+                    </Button>
+                  </Stack>
+                ) : (
+                  <Stack spacing={1}>
+                    <Button
+                      variant={state === 'broken_booked' ? 'contained' : 'outlined'}
+                      color={state === 'broken_booked' ? 'error' : 'primary'}
+                      size="large"
+                      startIcon={<MoveIcon />}
+                      disabled={busy || seatInExam(seat)}
+                      onClick={() => onStartMove(seat)}
+                    >
+                      Boshqa joyga ko‘chirish
+                    </Button>
+                    <Button
+                      color="inherit"
+                      startIcon={<ReleaseIcon />}
+                      disabled={busy || seatInExam(seat)}
+                      onClick={() => onRelease(seat)}
+                    >
+                      Joyni bo‘shatish
+                    </Button>
+                  </Stack>
+                )
               )}
 
               <Divider />

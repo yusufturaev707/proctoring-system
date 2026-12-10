@@ -391,6 +391,17 @@ class BookingGenerateSerializer(serializers.Serializer):
     zone = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
 
+class BookingBulkReleaseSerializer(serializers.Serializer):
+    """
+    `bulk-release/` — tanlangan joylarni bo'shatish.
+
+    Tanlovning o'zi (`ids` yoki `all`) `BulkSelectionMixin` da o'qiladi;
+    bu yerda faqat `schedule` — MAJBURIY: tanlov shu seansga qisqartiriladi.
+    """
+
+    schedule = BookingScheduleField()
+
+
 class SessionComputersSerializer(serializers.Serializer):
     """
     `zone-computers/` (POST) — bino kompyuterlarini sessiyaga qo'shish/olish.

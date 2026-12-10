@@ -205,6 +205,15 @@ export const computerBookings = {
   generate: (payload: ApiRecord): Data => api.post('/computer-bookings/generate/', payload).then((r) => r.data),
   assign: (payload: ApiRecord): Data => api.post('/computer-bookings/assign/', payload).then((r) => r.data),
   release: (id: Id): Data => api.post(`/computer-bookings/${id}/release/`).then((r) => r.data),
+  // Ommaviy bo'shatish: `schedule` HAR DOIM tanada (server tanlovni shu
+  // seansga qisqartiradi), "filtrga mos hammasi" da filtr query'da.
+  // Imtihondagi talabgorlar `skipped` da qaytadi.
+  bulkRelease: ({ ids, all, params }: BulkSelection): Data =>
+    api.post(
+      '/computer-bookings/bulk-release/',
+      { schedule: params?.schedule, ...(all ? { all: true } : { ids }) },
+      { params: all ? params : undefined },
+    ).then((r) => r.data),
   // Joylar xaritasi: binolar ("vagonlar") va bitta binoning o'rindiqlari.
   zones: (params?: QueryParams): Data => api.get('/computer-bookings/zones/', { params }).then((r) => r.data),
   seats: (params?: QueryParams): Data => api.get('/computer-bookings/seats/', { params }).then((r) => r.data),

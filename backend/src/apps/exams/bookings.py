@@ -69,6 +69,12 @@ logger = logging.getLogger(__name__)
 #: chegara bitta so'rov butun serverni daqiqalab band qilmasligi uchun.
 BULK_ASSIGN_LIMIT = 1000
 
+#: Bitta ommaviy bo'shatishdagi eng ko'p band joy. Hammasi BITTA
+#: tranzaksiyada qulflanadi (`bulk_release`): umumiy sessiyada "filtrga
+#: mos hammasi" o'n minglab qatorni qulflab, JSHSHIR tekshiruvi va
+#: `proctoring/start/` ni kutdirib qo'ymasligi kerak. Bino (~500) bemalol sig'adi.
+BULK_RELEASE_LIMIT = 2000
+
 
 # --------------------------------------------------------------------------
 # Taqdimot — client ham, panel ham shu shaklni oladi
@@ -495,8 +501,126 @@ def _ensure_not_in_exam(booking: ComputerBooking) -> None:
         raise SeatInUse(extra={"session": str(session.public_id), "status": session.status})
 
 
+def _sessions_by_pinfl(schedule_id, pinfls) -> tuple[dict, dict]:
+    """
+    Talabgorlarning SHU test sessiyasidagi sessiyalari — BITTA so'rov.
+
+    Qaytaradi `(open, ended)`, kalit — JSHSHIR:
+
+        open   - yakunlanmagan sessiya (`active_session` bilan AYNAN bir
+                 xil shart: `TERMINAL_STATUSES` dan tashqari hammasi);
+        ended  - eng oxirgi YAKUNLANGAN urinish.
+
+    Bitta joyda ham, 500 talik tanlovda ham shu funksiya: qoida ikki
+    nusxada yashamasin, ommaviy amal esa qatorma-qator so'rov qilmasin.
+    """
+    from apps.proctoring.models import ExamSession
+
+    open_sessions: dict = {}
+    ended: dict = {}
+    pinfls = {pinfl for pinfl in pinfls if pinfl}
+    if not schedule_id or not pinfls:
+        return open_sessions, ended
+    rows = (
+        ExamSession.objects.filter(schedule_id=schedule_id, pinfl__in=pinfls)
+        .only("pk", "public_id", "status", "pinfl", "finished_at", "created_at")
+        .order_by("-created_at", "-pk")
+    )
+    for session in rows:
+        target = ended if session.status in ExamSession.TERMINAL_STATUSES else open_sessions
+        target.setdefault(session.pinfl, session)
+    return open_sessions, ended
+
+
+def _ended_on_booking(booking: ComputerBooking, session) -> bool:
+    """
+    Yakunlangan sessiya AYNAN SHU biriktiruvda o'tganmi.
+
+    Mezon — sessiya bron yozilgandan KEYIN yakunlangan. Erkin rejimda
+    bron `proctoring/start/` da (sessiya yaratilgandan keyin) yoziladi,
+    shuning uchun `created_at` emas, `finished_at` solishtiriladi.
+    Yakunlagan talabgor qayta biriktirilib kelmagan bo'lsa uning eski
+    sessiyasi bu bronga tegishli EMAS — u allaqachon hisoblangan
+    (`release_after_session`) va ikkinchi marta sanalmaydi.
+    """
+    if session is None:
+        return False
+    if session.finished_at is None or booking.booked_at is None:
+        return True
+    return session.finished_at >= booking.booked_at
+
+
+def _release_locked(booking: ComputerBooking, *, ended_session, user=None, by: str) -> bool:
+    """
+    QULF OSTIDAGI band joyni bo'shatadi. `True` — talabgor shu joyda
+    imtihonini yakunlagan va bo'shatish YAKUN sifatida qayd etildi.
+
+    Ikki holat — va ular bayonnomada farq qiladi:
+
+        talabgor kelmagan / sessiyasi yo'q  -> oddiy bo'shatish (`_clear`);
+        sessiyasi YAKUNLANGAN, joy band     -> `release_after_session`
+            qolgan (dasturdan chiqish,         bilan bir xil iz: `finished_count`
+            aloqa uzilishi - `expired`)        + `last_finished_at` qatorda,
+                                               `meta.seat_release` sessiyada.
+
+    Izsiz bo'shatish yo'q: `finished_count` `bookings_enforced` ga
+    kiradi va yakunlaganlarning joyi shu yo'l bilan bo'shatilsa
+    sessiyada birorta band/ishlatilgan joy qolmay, bron tekshiruvi
+    JIMGINA o'chardi; `_seat_lock` ham joy tarixini shu hisoblagichdan
+    biladi. `meta.seat_release` esa erkin rejimda yakunlagan talabgorni
+    boshqa stolda qayta boshlashdan to'xtatadi (`candidate_finished_here`)
+    — bron rejimida uni joysizlik to'xtatadi; ikkalasida qayta kirish
+    faqat administrator qayta biriktirsa.
+    """
+    finished = _ended_on_booking(booking, ended_session)
+    update_fields = ["pinfl", "is_booked", "booked_at", "booked_by", "updated_at"]
+    if finished:
+        booking.finished_count = F("finished_count") + 1
+        booking.last_finished_at = ended_session.finished_at or timezone.now()
+        update_fields += ["finished_count", "last_finished_at"]
+    booking.pinfl = ""
+    booking.is_booked = False
+    booking.booked_at = None
+    booking.booked_by = None
+    booking.save(update_fields=update_fields)
+    if finished:
+        _note_session_release(ended_session.pk, booking, user=user, by=by)
+    return finished
+
+
+def _note_session_release(session_id, booking: ComputerBooking, *, user=None, by: str) -> None:
+    """
+    Yakunlangan sessiyaga `meta.seat_release` izi (`session._release_seat`
+    bilan bir xil shakl, `by` — kim bo'shatdi).
+
+    Sessiya qulf ostida qayta o'qiladi (`meta` ni boshqa yozuvchi bosib
+    ketmasin). Iz allaqachon bo'lsa tegilmaydi — birinchi bo'shatish
+    vaqti bayonnomada saqlanadi. `save()` emas, `update()`: yakunlangan
+    sessiyaning boshqa maydonlari va signallari tegilmaydi.
+    """
+    from apps.proctoring.models import ExamSession
+
+    meta = (
+        ExamSession.objects.select_for_update(of=("self",))
+        .filter(pk=session_id)
+        .values_list("meta", flat=True)
+        .first()
+    )
+    meta = meta or {}
+    if "seat_release" in meta:
+        return
+    meta["seat_release"] = {
+        "at": timezone.now().isoformat(),
+        "by": by,
+        "actor": getattr(user, "username", "") or "",
+        "booking_id": booking.pk,
+        "seat": computer_payload(booking.computer),
+    }
+    ExamSession.objects.filter(pk=session_id).update(meta=meta)
+
+
 @transaction.atomic
-def release(booking: ComputerBooking) -> ComputerBooking:
+def release(booking: ComputerBooking, *, user=None, by: str = "panel") -> ComputerBooking:
     """
     Joyni bo'shatadi (panel, Django admin). Kompyuterning "ishchi"
     belgisiga tegilmaydi.
@@ -506,6 +630,9 @@ def release(booking: ComputerBooking) -> ComputerBooking:
     va bittasida unutilgan tekshiruv butun qoidani bekor qilardi.
     Imtihondagi talabgorning joyi faqat sessiya orqali bo'shaydi
     (`release_after_session`).
+
+    Talabgor imtihonni YAKUNLAGAN, lekin joy band qolgan bo'lsa —
+    bo'shatish yakun sifatida qayd etiladi (`_release_locked`).
 
     QATOR QULF OSTIDA qayta o'qiladi (`assign`, `claim_for_session` bilan
     bir xil): `booking` so'rov boshida olingan. Shu orada joyga BOSHQA
@@ -518,9 +645,78 @@ def release(booking: ComputerBooking) -> ComputerBooking:
         from_queryset=ComputerBooking.objects.select_for_update(of=("self",))
     )
     if booking.is_booked and booking.pinfl == seen_pinfl:
-        _ensure_not_in_exam(booking)
-        _clear(booking)
+        open_sessions, ended = _sessions_by_pinfl(booking.schedule_id, [booking.pinfl])
+        session = open_sessions.get(booking.pinfl)
+        if session is not None:
+            raise SeatInUse(extra={"session": str(session.public_id), "status": session.status})
+        if _release_locked(booking, ended_session=ended.get(booking.pinfl), user=user, by=by):
+            booking.refresh_from_db(fields=["finished_count", "last_finished_at"])
     return booking
+
+
+@transaction.atomic
+def bulk_release(
+    schedule: ExamSchedule, booking_ids, *, user=None, by: str = "panel"
+) -> dict:
+    """
+    Tanlangan joylarni bo'shatadi — BITTA tranzaksiyada.
+
+    `bulk_assign` dan farqi (u har qatorni alohida tranzaksiyada qiladi):
+    bo'shatishda qatorni rad etadigan xato yo'q, faqat QAROR bor —
+    imtihondagi talabgorning joyi `skipped` ga tushadi, qolgani
+    bo'shatiladi. Shuning uchun hamma qator bir marta qulflanadi
+    (`select_for_update`, ID tartibida — parallel ommaviy amal bilan
+    o'zaro qulf yo'q), sessiyalar BITTA so'rovda o'qiladi
+    (`_sessions_by_pinfl`) va har qator `release` bilan AYNAN bir xil
+    qoidadan o'tadi (`_release_locked`).
+
+    Faqat SHU sessiyaning band joylari: boshqa sessiyaning ID'si yoki
+    allaqachon bo'shagan joy jimgina tushib qoladi (chaqiruvchi doirani
+    — viloyatni — ID'larni tanlashda qo'llagan).
+
+    Qaytaradi:
+
+        released  - bo'shatilgan joylar soni;
+        finished  - ulardan talabgori imtihonni yakunlaganlari
+                    (`finished_count` ga qo'shildi);
+        skipped   - imtihondagi talabgorlar, sabab bilan;
+        computers - bo'shatilgan kompyuterlar ID'si (audit uchun).
+    """
+    rows = list(
+        ComputerBooking.objects.select_for_update(of=("self",))
+        .select_related("computer__zone__region")
+        .filter(schedule=schedule, pk__in=list(booking_ids), is_booked=True)
+        .order_by("pk")
+    )
+    open_sessions, ended = _sessions_by_pinfl(schedule.pk, [row.pinfl for row in rows])
+
+    released: list[int] = []
+    finished = 0
+    skipped: list[dict] = []
+    for row in rows:
+        session = open_sessions.get(row.pinfl)
+        if session is not None:
+            skipped.append({
+                "id": row.pk,
+                "computer": row.computer_id,
+                "label": row.computer.label,
+                "pinfl": row.pinfl,
+                "session": str(session.public_id),
+                "status": session.status,
+                "reason": "in_exam",
+                "message": "«{}»: talabgor imtihonda — joy sessiya yakunlanganda "
+                           "bo'shaydi (yoki sessiyani chetlashtiring)".format(row.computer.label),
+            })
+            continue
+        if _release_locked(row, ended_session=ended.get(row.pinfl), user=user, by=by):
+            finished += 1
+        released.append(row.computer_id)
+    return {
+        "released": len(released),
+        "finished": finished,
+        "skipped": skipped,
+        "computers": released,
+    }
 
 
 def release_after_session(*, schedule_id, pinfl: str) -> ComputerBooking | None:

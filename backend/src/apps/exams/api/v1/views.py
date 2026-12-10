@@ -6,7 +6,12 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
-from apps.common.mixins import AuditLogMixin, PermissionRequiredMixin, SoftDeleteRestoreMixin
+from apps.common.mixins import (
+    AuditLogMixin,
+    BulkSelectionMixin,
+    PermissionRequiredMixin,
+    SoftDeleteRestoreMixin,
+)
 from apps.common.exceptions import SeatUnavailable
 from apps.common.permissions import HasRolePermission
 from apps.common.utils.crypto import mask_pinfl
@@ -14,6 +19,7 @@ from apps.exams import bookings
 from apps.exams.api.v1.serializers import (
     BookingAssignSerializer,
     BookingBulkAssignSerializer,
+    BookingBulkReleaseSerializer,
     BookingGenerateSerializer,
     ComputerBookingSerializer,
     ExamScheduleSerializer,
@@ -144,7 +150,9 @@ class ExamScheduleViewSet(
         return super().restore(request, pk)
 
 
-class ComputerBookingViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.ModelViewSet):
+class ComputerBookingViewSet(
+    PermissionRequiredMixin, AuditLogMixin, BulkSelectionMixin, viewsets.ModelViewSet
+):
     """
     Kompyuter bronlari — panel va tashqi tizim uchun BITTA yuza.
 
@@ -196,6 +204,16 @@ class ComputerBookingViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.Mo
         user = self.request.user
         if user.is_region_scoped:
             queryset = queryset.filter(computer__zone__region_id=user.region_id)
+        # «Yakunlagan, lekin band»: talabgorning oxirgi urinishi yakunlangan
+        # (dasturdan chiqish, aloqa uzilishi — `expired`), joy esa band
+        # qolgan. Panel ularni shu filtr bilan topib, ommaviy bo'shatadi.
+        # `get_queryset` da (filterset'da emas): annotatsiyaga tayanadi va
+        # ommaviy amalning "filtrga mos hammasi" (`bulk_queryset`) ham
+        # aynan shu qatorlarni oladi.
+        if self.request.query_params.get("session_ended") in ("1", "true", "True"):
+            queryset = queryset.filter(
+                is_booked=True, session_status__in=ExamSession.TERMINAL_STATUSES
+            )
         return queryset
 
     # ------------------------------------------------------------------
@@ -346,21 +364,82 @@ class ComputerBookingViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.Mo
     @extend_schema(request=None, responses={200: ComputerBookingSerializer})
     @action(detail=True, methods=["post"])
     def release(self, request, pk=None):
-        """Joyni bo'shatadi (talabgor biriktiruvi olib tashlanadi)."""
+        """
+        Joyni bo'shatadi (talabgor biriktiruvi olib tashlanadi).
+
+        Talabgor imtihonni yakunlagan bo'lsa bo'shatish YAKUN sifatida
+        qayd etiladi (`bookings._release_locked`) — auditda `finished`.
+        """
         booking = self.get_object()
         if booking.is_booked:
             pinfl = booking.pinfl
-            bookings.release(booking)
-            self.log_audit(
-                "update", booking,
-                {
-                    "action": "release",
-                    "pinfl": mask_pinfl(pinfl),
-                    "computer": booking.computer_id,
-                    "schedule": booking.schedule_id,
-                },
-            )
+            finished_before = booking.finished_count
+            bookings.release(booking, user=request.user)
+            if not booking.is_booked:
+                self.log_audit(
+                    "update", booking,
+                    {
+                        "action": "release",
+                        "pinfl": mask_pinfl(pinfl),
+                        "computer": booking.computer_id,
+                        "schedule": booking.schedule_id,
+                        "finished": booking.finished_count > finished_before,
+                    },
+                )
         return Response(self._row(booking))
+
+    @extend_schema(request=BookingBulkReleaseSerializer, responses={200: None})
+    @action(detail=False, methods=["post"], url_path="bulk-release")
+    def bulk_release(self, request):
+        """
+        Tanlangan joylarni bo'shatadi: `{"schedule", "ids": [...]}` yoki
+        `{"schedule", "all": true}` + ro'yxat query parametrlari.
+
+        Asosiy holat — talabgor imtihonni YAKUNLAGAN, lekin joy band
+        qolgan (dasturdan chiqish, aloqa uzilishi): ular yakun sifatida
+        qayd etiladi (`finished`). Imtihondagi talabgorning joyi
+        bo'shatilmaydi — `skipped` da sabab bilan (yagona yo'l — sessiya).
+
+        `schedule` MAJBURIY va tanlov unga qisqartiriladi: "filtrga mos
+        hammasi" seans filtrisiz kelsa BARCHA sessiyalarning bronlari
+        bo'shab ketardi. Viloyat chegarasi — `bulk_queryset`
+        (`get_queryset`) da, begona viloyatning ID'si jimgina tushadi.
+        Audit — BITTA yozuv (bo'shatilgan kompyuterlar bilan).
+        """
+        serializer = BookingBulkReleaseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        schedule = serializer.validated_data["schedule"]
+        self._check_schedule(schedule)
+        ids = list(
+            self.bulk_queryset()
+            .filter(schedule=schedule, is_booked=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)[: bookings.BULK_RELEASE_LIMIT + 1]
+        )
+        if len(ids) > bookings.BULK_RELEASE_LIMIT:
+            raise ValidationError({"ids": [
+                "Bir martada ko'pi bilan {} ta joy — bino yoki viloyat bo'yicha "
+                "toraytiring".format(bookings.BULK_RELEASE_LIMIT)
+            ]})
+        result = bookings.bulk_release(schedule, ids, user=request.user)
+        if result["released"]:
+            record_audit(
+                actor=request.user, action="update", object_type="ExamSchedule",
+                object_id=schedule.pk,
+                meta={
+                    "action": "bulk_release",
+                    "released": result["released"],
+                    "finished": result["finished"],
+                    "skipped": len(result["skipped"]),
+                    "computers": result["computers"][:1000],
+                },
+                request=request,
+            )
+        return Response({
+            "released": result["released"],
+            "finished": result["finished"],
+            "skipped": result["skipped"],
+        })
 
     @action(detail=False, methods=["get"])
     def stats(self, request):
@@ -372,6 +451,8 @@ class ComputerBookingViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.Mo
         sanaladi — `broken_booked` aynan ko'chirishni kutayotgan
         talabgorlar va panel ular uchun alohida ogohlantirish beradi.
         """
+        from apps.proctoring.models import ExamSession
+
         queryset = self.filter_queryset(self.get_queryset())
         counts = queryset.aggregate(
             total=Count("id"),
@@ -379,6 +460,13 @@ class ComputerBookingViewSet(PermissionRequiredMixin, AuditLogMixin, viewsets.Mo
             free=Count("id", filter=Q(is_booked=False, is_active=True)),
             broken=Count("id", filter=Q(is_active=False)),
             broken_booked=Count("id", filter=Q(is_active=False, is_booked=True)),
+            # Talabgor imtihonni yakunlagan, joy esa band qolgan (dasturdan
+            # chiqish, `expired`) — panel ularni ommaviy bo'shatishni taklif
+            # qiladi. Annotatsiya (`session_status`) ichida — alohida so'rov yo'q.
+            ended_booked=Count(
+                "id",
+                filter=Q(is_booked=True, session_status__in=ExamSession.TERMINAL_STATUSES),
+            ),
             # Joy bir sessiyada bir necha talabgorga xizmat qiladi —
             # "nechta talabgor yakunladi" joylar sonidan mustaqil savol.
             finished=Sum("finished_count"),
