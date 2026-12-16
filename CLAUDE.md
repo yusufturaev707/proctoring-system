@@ -1072,6 +1072,29 @@ client'ga `booking.required`; server o'qiydi — `lookup_candidate`):
   joyi yig'ilmagan — "bazada bor" yetmaydi), `computer_out_of_service`,
   `computer_busy`. `details.current` — shu stol. Yakunlab chiqqan talabgor
   ham shu qoidalar bilan qayta kiradi (yuqoridagi jadval).
+* **Shu mashinada TASHLAB KETILGAN joyni yangi talabgor egallaydi**
+  (foydalanuvchi qarori, 16.12.2026; ilgari `computer_busy` va faqat panel
+  bo'shatardi). `bookings.takeover_plan` — joy egasining:
+  OCHIQ sessiyasi — faqat AYNAN shu qurilma + shu kompyuterda VA (kuzatuv
+  client tomonidan to'xtatilgan — `proctoring_state = completed`, ya'ni
+  «Sahifani yopish»/hisobdan chiqish — YOKI Redis heartbeat
+  `HEARTBEAT_TIMEOUT` dan eski); YAKUNLANGAN sessiyasi (Ctrl+Q bilan chiqish,
+  `expired`) — `_ended_on_booking` bo'yicha (paneldagi «Bo'shatish» qoidasi).
+  Tirik imtihon (kuzatuv ishlayapti, heartbeat yangi) HECH QACHON olinmaydi;
+  Redis o'qilmasa — tirik; oldindan biriktirilgan, hali kelmagan egasining
+  joyi — yo'q. JSHSHIR tekshiruvi joyga TEGMAYDI (`seat.takeover: true`
+  belgisi); egallash start'da (`claim_for_session`, qulf ostida, shart
+  QAYTA tekshiriladi, belgisiz — avvalgidek band): egasining ochiq sessiyasi
+  `session.close_abandoned` (`expired`, `meta.taken_over_by`; Redis va panel
+  xabari `on_commit` — start yiqilsa egasining sessiyasi va tokeni joyida),
+  joy yakun sifatida (`seat_release.by = takeover`, `session`), yangi
+  sessiyada `seat_assigned.took_over` + audit. Faqat erkin rejim: bron
+  rejimidagi qaytish (`_returning_seat`) belgini bermaydi. Test —
+  `exams/tests/test_takeover.py`. «Sahifani yopish» PAROLSIZ qoladi
+  (foydalanuvchi qarori, 16.12.2026: ma'lum bo'lgan holda) — kompyuter
+  oldidagi har kim ochiq imtihon sahifasini yopib, joyni keyingi talabgorga
+  bo'shatishi mumkin; himoya — yangi talabgor FaceID'dan o'zi bo'lib o'tadi,
+  iz auditda va ikkala sessiya `meta` sida.
 * JSHSHIR tekshiruvi joyni BAND QILMAYDI — `seat.auto_assign: true`
   (`meta.seat` ga muzlaydi, start AYNAN shunga qaraydi). FaceID/kamera
   darvozasida qolgan talabgor stolni egallab qolmasligi uchun.
@@ -1569,7 +1592,9 @@ mashinada hammasi to'xtaydi (`stop()`), `page_closed` → `MainWindow.
 _on_page_closed`: `reset_flow` + JSHSHIR sahifasi, `_close_held_session`
 CHAQIRILMAYDI. Sessiya `in_progress`, joy band: shu talabgor shu
 kompyuterda qayta kirsa eski sessiya yopiladi (`_replace_previous_on_device`),
-boshqa kompyuterda — proktor yakunlaguncha. Tashqariga bosish
+boshqa kompyuterda — proktor yakunlaguncha; erkin rejimda shu kompyuterga
+kelgan BOSHQA talabgor start'da joyni egallaydi va eski sessiya yopiladi
+(`bookings.takeover_plan`). Tashqariga bosish
 (YUTILMAYDI), Esc, 8 s harakatsizlik yopadi. Hammasi bitta `paintEvent`
 da — bola vidjet/uslub jadvali shaffof fonni buzardi. Doimiy panelni
 qaytarmang: u test sahifasining pastki qismini yopib turardi.

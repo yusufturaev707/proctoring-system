@@ -881,29 +881,34 @@ class ProctoringStartView(SessionRequiredView):
         if claimed is not None and not (session.meta or {}).get("seat_assigned"):
             # Birinchi start — iz sessiyada va auditda (takroriy start
             # yozmaydi). Panel bronni `booked_by` siz ko'radi; kim va
-            # qachon degan savolga javob shu yerda.
-            session.meta = {
-                **(session.meta or {}),
-                "seat_assigned": {
-                    "by": "session_start",
-                    "at": timezone.now().isoformat(),
-                    "booking_id": claimed.pk,
-                },
+            # qachon degan savolga javob shu yerda. Joy shu mashinada
+            # tashlab ketilgan sessiyadan OLINGAN bo'lsa
+            # (`bookings._take_over`) — kimdan olingani ham.
+            took_over = getattr(claimed, "takeover", None)
+            assigned = {
+                "by": "session_start",
+                "at": timezone.now().isoformat(),
+                "booking_id": claimed.pk,
             }
+            audit_meta = {
+                "action": "assign",
+                "by": "session_start",
+                "pinfl": mask_pinfl(session.pinfl),
+                "session": str(session.public_id),
+                "schedule": session.schedule_id,
+                "computer": claimed.computer_id,
+            }
+            if took_over:
+                assigned["took_over"] = took_over
+                audit_meta["took_over"] = took_over
+            session.meta = {**(session.meta or {}), "seat_assigned": assigned}
             session.save(update_fields=["meta", "updated_at"])
             record_audit(
                 actor=request.user,
                 action="update",
                 object_type="ComputerBooking",
                 object_id=claimed.pk,
-                meta={
-                    "action": "assign",
-                    "by": "session_start",
-                    "pinfl": mask_pinfl(session.pinfl),
-                    "session": str(session.public_id),
-                    "schedule": session.schedule_id,
-                    "computer": claimed.computer_id,
-                },
+                meta=audit_meta,
                 request=request,
             )
         if claimed is not None:

@@ -38,12 +38,14 @@ boradi, biriktirilgan joyni esa boshqa talabgor egallay olmaydi.
 from __future__ import annotations
 
 import logging
+import time
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
+from redis.exceptions import RedisError
 
 from apps.common.exceptions import (
     ComputerBusy,
@@ -549,7 +551,9 @@ def _ended_on_booking(booking: ComputerBooking, session) -> bool:
     return session.finished_at >= booking.booked_at
 
 
-def _release_locked(booking: ComputerBooking, *, ended_session, user=None, by: str) -> bool:
+def _release_locked(
+    booking: ComputerBooking, *, ended_session, user=None, by: str, extra: dict | None = None,
+) -> bool:
     """
     QULF OSTIDAGI band joyni bo'shatadi. `True` — talabgor shu joyda
     imtihonini yakunlagan va bo'shatish YAKUN sifatida qayd etildi.
@@ -581,14 +585,17 @@ def _release_locked(booking: ComputerBooking, *, ended_session, user=None, by: s
     booking.booked_by = None
     booking.save(update_fields=update_fields)
     if finished:
-        _note_session_release(ended_session.pk, booking, user=user, by=by)
+        _note_session_release(ended_session.pk, booking, user=user, by=by, extra=extra)
     return finished
 
 
-def _note_session_release(session_id, booking: ComputerBooking, *, user=None, by: str) -> None:
+def _note_session_release(
+    session_id, booking: ComputerBooking, *, user=None, by: str, extra: dict | None = None,
+) -> None:
     """
     Yakunlangan sessiyaga `meta.seat_release` izi (`session._release_seat`
-    bilan bir xil shakl, `by` — kim bo'shatdi).
+    bilan bir xil shakl, `by` — kim bo'shatdi; `extra` — qo'shimcha maydonlar,
+    masalan joyni egallagan sessiya).
 
     Sessiya qulf ostida qayta o'qiladi (`meta` ni boshqa yozuvchi bosib
     ketmasin). Iz allaqachon bo'lsa tegilmaydi — birinchi bo'shatish
@@ -612,6 +619,7 @@ def _note_session_release(session_id, booking: ComputerBooking, *, user=None, by
         "actor": getattr(user, "username", "") or "",
         "booking_id": booking.pk,
         "seat": computer_payload(booking.computer),
+        **(extra or {}),
     }
     ExamSession.objects.filter(pk=session_id).update(meta=meta)
 
@@ -1102,7 +1110,7 @@ def _free_seat(
     seat = computer_payload(here)
     row = (
         ComputerBooking.objects.filter(schedule=schedule, computer=here)
-        .only("pk", "is_active", "is_booked", "pinfl")
+        .only("pk", "schedule_id", "computer_id", "is_active", "is_booked", "pinfl", "booked_at")
         .first()
     )
     # "BAZADA BOR" yetmaydi — stol SESSIYAGA KIRITILGAN bo'lishi shart
@@ -1119,18 +1127,158 @@ def _free_seat(
             "«{}» kompyuteri bu sessiyada buzilgan deb belgilangan".format(seat["label"]),
             extra={"current": seat},
         )
+    takeover = False
     if row.is_booked:
         # Bronda turgan joy egasiniki: oldindan biriktirilgan talabgor
-        # hali kelmagan, egasi imtihonda yoki uzilib qaytadi.
-        raise ComputerBusy(
-            "«{}» kompyuteri boshqa talabgorga biriktirilgan ({})".format(
-                seat["label"], mask_pinfl(row.pinfl)
-            ),
-            extra={"current": seat},
-        )
+        # hali kelmagan, egasi imtihonda yoki uzilib qaytadi. ISTISNO —
+        # egasi joyni shu mashinada TASHLAB KETGAN (`takeover_plan`): joy
+        # yangi talabgorga o'tadi, lekin bu yerda EMAS, start'da
+        # (`claim_for_session`) — FaceID'dan o'tolmagan talabgor egasining
+        # sessiyasini yopib qo'ymasligi uchun.
+        if takeover_plan(row, device_id=getattr(device, "pk", None)) is None:
+            raise ComputerBusy(
+                "«{}» kompyuteri boshqa talabgorga biriktirilgan ({})".format(
+                    seat["label"], mask_pinfl(row.pinfl)
+                ),
+                extra={"current": seat},
+            )
+        takeover = True
     if bound is not None and bound.pk != here.pk:
         raise _binding_mismatch(seat, bound)
+    if takeover:
+        # Belgi `meta.seat` ga muzlaydi — start joyni egallashga FAQAT
+        # shu belgi bilan urinadi (bron rejimidagi qaytish — `_returning_seat`
+        # — uni bermaydi: u yerda boshqaning joyi olinmaydi).
+        return {**seat, "auto_assign": True, "takeover": True}
     return {**seat, "auto_assign": True}
+
+
+# --------------------------------------------------------------------------
+# Erkin rejim: tashlab ketilgan joyni egallash
+# --------------------------------------------------------------------------
+def _heartbeat_stale(session) -> bool:
+    """
+    Sessiyaning Redis'dagi oxirgi heartbeat'i `HEARTBEAT_TIMEOUT` dan eski
+    yoki umuman yo'q (imtihon ochilmagan, client qulagan, tok o'chgan).
+
+    Redis o'qilmasa — `False`: bilmagan holatda ochiq sessiya yopilmaydi.
+    """
+    from apps.proctoring.services import state as session_state
+
+    try:
+        raw = session_state.get_state(session.pk).get("hb")
+    except RedisError:
+        return False
+    try:
+        heartbeat = int(raw)
+    except (TypeError, ValueError):
+        return True
+    return time.time() - heartbeat >= settings.PROCTORING["HEARTBEAT_TIMEOUT"]
+
+
+def _abandoned_here(session, booking: ComputerBooking, device_id) -> bool:
+    """
+    Ochiq sessiya SHU mashinada tashlab ketilganmi. Ikkala shart BIRGA:
+
+      1. Sessiya AYNAN shu qurilma va shu kompyuterniki. So'rov ham shu
+         qurilmadan keldi, client esa mashinada bitta nusxada ishlaydi
+         (`core/single_instance.py`) va u hozir yangi talabgor bilan band —
+         eski imtihon bu yerda ishlamayapti.
+      2. Kuzatuvni client O'ZI yakunlagan (`proctoring/stop/` faqat imtihon
+         sahifasi to'xtaganda ketadi: «Sahifani yopish», hisobdan chiqish)
+         YOKI heartbeat eskirgan (client qulagan, tok o'chgan).
+
+    Qurilma ID kredensial emas — ikkinchi shart tirik imtihonni (kuzatuv
+    ishlayapti, heartbeat kelyapti) HECH QACHON yopmaslik kafolati.
+    """
+    from apps.proctoring.models import ProctoringState
+
+    if not device_id or session.device_id != device_id:
+        return False
+    if session.computer_id != booking.computer_id:
+        return False
+    if session.proctoring_state == ProctoringState.COMPLETED:
+        return True
+    return _heartbeat_stale(session)
+
+
+def takeover_plan(booking: ComputerBooking, *, device_id, lock: bool = False):
+    """
+    Erkin rejim: band joyni shu mashinadagi YANGI talabgor olsa bo'ladimi.
+
+    `None` — yo'q (`computer_busy`). Aks holda `(open_sessions, ended)`:
+
+        open_sessions - egasining shu mashinada tashlab ketilgan OCHIQ
+                        sessiyalari (`_abandoned_here`); joy olinganda
+                        yopiladi;
+        ended         - ochiq sessiya yo'q: egasining oxirgi YAKUNLANGAN
+                        sessiyasi (Ctrl+Q bilan chiqish, muddati tugagan),
+                        u AYNAN shu bronda o'tgan (`_ended_on_booking` —
+                        paneldagi «Bo'shatish» bilan bir qoida).
+
+    Sessiyasi yo'q yoki bron undan KEYIN yozilgan egasi (administrator
+    oldindan biriktirgan, hali kelmagan) — `None`: biriktirilgan joyni
+    boshqa talabgor egallay olmaydi (modul izohi).
+
+    Egasining birorta ochiq sessiyasi tashlab ketilmagan bo'lsa — `None`.
+
+    `lock` — sessiya qatorlari qulflanadi (`claim_for_session`, tranzaksiya
+    ichida): tekshiruv va yopish orasida egasi yakunlay olmaydi. Qulf tartibi
+    — bron, keyin sessiya — paneldagi `release` bilan bir xil.
+    """
+    from apps.proctoring.models import ExamSession
+
+    if not booking.is_booked or not booking.pinfl:
+        return None
+    sessions = ExamSession.objects.filter(
+        schedule_id=booking.schedule_id, pinfl=booking.pinfl
+    ).order_by("-created_at", "-pk")
+    if lock:
+        sessions = sessions.select_for_update(of=("self",))
+
+    open_sessions = list(sessions.exclude(status__in=ExamSession.TERMINAL_STATUSES))
+    if open_sessions:
+        if all(_abandoned_here(item, booking, device_id) for item in open_sessions):
+            return open_sessions, None
+        return None
+
+    ended = sessions.first()
+    if ended is not None and _ended_on_booking(booking, ended):
+        return [], ended
+    return None
+
+
+def _take_over(booking: ComputerBooking, plan, *, session) -> dict:
+    """
+    QULF OSTIDAGI band joyni bo'shatadi — egasining tashlab ketilgan
+    sessiyasi yopiladi (`expired`, `meta.taken_over_by`), joy esa yakun
+    sifatida qayd etiladi (`_release_locked`, `by: takeover`).
+
+    Qaytadi: audit uchun egasining izi (JSHSHIR niqoblangan).
+    """
+    from apps.proctoring.services import session as session_service
+
+    open_sessions, ended = plan
+    for holder in open_sessions:
+        session_service.close_abandoned(holder, taken_over_by=session)
+    holder = open_sessions[0] if open_sessions else ended
+    previous_pinfl = booking.pinfl
+    _release_locked(
+        booking, ended_session=holder, by="takeover",
+        extra={"session": str(session.public_id)},
+    )
+    # `finished_count` — F ifodasi; qolgan maydonlarni `_release_locked`
+    # o'zi qo'ygan (`release` bilan bir xil).
+    booking.refresh_from_db(fields=["finished_count", "last_finished_at"])
+    logger.info(
+        "Joy egallandi: kompyuter %s - %s ning sessiyasi %s o'rniga %s",
+        booking.computer_id, mask_pinfl(previous_pinfl), holder.public_id, session.public_id,
+    )
+    return {
+        "pinfl": mask_pinfl(previous_pinfl),
+        "session": str(holder.public_id),
+        "closed": [str(item.public_id) for item in open_sessions],
+    }
 
 
 @transaction.atomic
@@ -1158,7 +1306,7 @@ def claim_for_session(session) -> ComputerBooking | None:
     if not seat.get("auto_assign") or not session.schedule_id or not session.pinfl:
         return None
     computer_id = seat.get("computer_id")
-    here = {key: value for key, value in seat.items() if key != "auto_assign"}
+    here = {key: value for key, value in seat.items() if key not in ("auto_assign", "takeover")}
 
     existing = (
         ComputerBooking.objects.select_for_update(of=("self",))
@@ -1192,13 +1340,24 @@ def claim_for_session(session) -> ComputerBooking | None:
             "«{}» kompyuteri bu sessiyada buzilgan deb belgilangan".format(label),
             extra={"current": here},
         )
+    takeover = None
     if target.is_booked:
-        raise ComputerBusy(
-            "«{}» kompyuteri boshqa talabgorga biriktirilgan ({})".format(
-                label, mask_pinfl(target.pinfl)
-            ),
-            extra={"current": here},
+        # Joyni egallash — FAQAT JSHSHIR tekshiruvi uni ko'rgan bo'lsa
+        # (`takeover` belgisi, `_free_seat`) va shart QULF OSTIDA hali ham
+        # bajarilsa: oraliqda egasi qaytgan yoki administrator joyni
+        # boshqaga bergan bo'lishi mumkin.
+        plan = (
+            takeover_plan(target, device_id=session.device_id, lock=True)
+            if seat.get("takeover") else None
         )
+        if plan is None:
+            raise ComputerBusy(
+                "«{}» kompyuteri boshqa talabgorga biriktirilgan ({})".format(
+                    label, mask_pinfl(target.pinfl)
+                ),
+                extra={"current": here},
+            )
+        takeover = _take_over(target, plan, session=session)
 
     target.pinfl = session.pinfl
     target.is_booked = True
@@ -1218,4 +1377,7 @@ def claim_for_session(session) -> ComputerBooking | None:
             "Joy parallel so'rovda band qilindi — JSHSHIR'ni qaytadan kiriting",
             extra={"current": here},
         ) from exc
+    #: Joy boshqa talabgordan olingan bo'lsa — uning izi (chaqiruvchi
+    #: auditga va `meta.seat_assigned` ga yozadi); takroriy chaqiruvda yo'q.
+    target.takeover = takeover
     return target

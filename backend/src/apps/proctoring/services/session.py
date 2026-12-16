@@ -1610,6 +1610,49 @@ def expire_session(session: ExamSession) -> ExamSession:
     return session
 
 
+def close_abandoned(session: ExamSession, *, taken_over_by: ExamSession) -> ExamSession:
+    """
+    Erkin rejim: shu mashinada TASHLAB KETILGAN ochiq sessiya — joyni yangi
+    talabgor oldi (`bookings.claim_for_session` → `_take_over`).
+
+    Holat `expired` (heartbeat'siz qolgan sessiya bilan bir xil ma'no),
+    `meta.taken_over_by` — kim egalladi. Shartni (shu qurilma, kuzatuv
+    to'xtagan yoki heartbeat eskirgan) chaqiruvchi QULF OSTIDA tekshirgan
+    (`bookings.takeover_plan`); bu yerda qator yana qulflanadi va qayta
+    o'qiladi (`_lock_open`).
+
+    Redis (token, holat, talabgor qulfi) va panelga xabar — `on_commit`:
+    chaqiruvchi tranzaksiyasi keyin yiqilsa (yangi talabgorning joyi
+    yozilmadi) sessiya bazada ochiq qoladi va uning tokeni ham tirik
+    bo'lishi kerak. Chaqiruvchi `transaction.atomic` ichida bo'lishi SHART.
+    """
+    if session.status in ExamSession.TERMINAL_STATUSES or not _lock_open(session):
+        return session
+
+    _flush_counters(session)
+    session.status = ExamSession.Status.EXPIRED
+    session.finished_at = timezone.now()
+    session.meta = {**(session.meta or {}), "taken_over_by": str(taken_over_by.public_id)}
+    session.save(
+        update_fields=[
+            "status", "finished_at", "meta", "event_count", "screenshot_count",
+            "face_fail_count", "face_check_count", "risk_score", "updated_at",
+        ]
+    )
+    _complete_proctoring(session, reason="taken_over")
+
+    def _after_commit() -> None:
+        _release(session)
+        _broadcast_status(session)
+
+    transaction.on_commit(_after_commit)
+    logger.info(
+        "Tashlab ketilgan sessiya yopildi: %s (joyni %s oldi)",
+        session.public_id, taken_over_by.public_id,
+    )
+    return session
+
+
 def _broadcast_status(session: ExamSession, **fields) -> None:
     """Dashboard'ga holat o'zgarishini yetkazadi (xatosi oqimni to'xtatmaydi)."""
     from apps.proctoring.services.realtime import broadcast_session_update
