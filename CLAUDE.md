@@ -1003,9 +1003,24 @@ bronidan KEYIN yakunlangan sessiyasi bo'lsa (`_ended_on_booking`:
 sessiyada `meta.seat_release` (`by: panel|admin`, `actor`; bor bo'lsa
 tegilmaydi); kelmagan talabgor — oddiy `_clear`. Izsiz bo'shatishni
 QAYTARMANG: yakunlaganlarning joyi shu yo'l bilan bo'shasa
-`bookings_enforced` jimgina o'chardi, erkin rejimda esa talabgor boshqa
-stolda qayta boshlardi (`candidate_finished_here`); ikkala rejimda qayta
-kirish — administrator qayta biriktirsa.
+`bookings_enforced` jimgina o'chardi va bron rejimida qaytgan talabgorning
+joyi (`meta.seat_release.booking_id`) yo'qolardi.
+
+**Yakunlab chiqqan talabgor QAYTA KIRADI** (foydalanuvchi qarori, 16.12.2026;
+ilgari faqat administrator qayta biriktirsa, erkin rejimda
+`candidate_already_finished` — olib tashlangan, QAYTARMANG). «Yakunlash»
+ham, chetlashtirish ham — har kirish yangi sessiya (`attempt_no`):
+
+| Rejim | Qayerga | Joy band emas bo'lsa |
+|---|---|---|
+| bron | FAQAT o'z (yakunda bo'shagan, oxirgi) joyiga — `bookings._returning_seat` → `released_seat` | boshqa stolda — `wrong_computer` + o'z joyi; joy boshqaga berilgan — `seat_not_booked` (administrator yangi joy beradi); buzilgan — `seat_out_of_service` |
+| erkin | istalgan bo'sh stol (`_free_seat`, oddiy bronsiz talabgordek) | — |
+
+Ikkalasida joy JSHSHIR tekshiruvida BAND QILINMAYDI (`auto_assign`), start'da
+qaytadi (`claim_for_session`). Sessiyasi bo'lmagan bronsiz talabgor
+avvalgidek `seat_not_booked`. Test — `exams/tests/test_reentry.py`.
+Platformaning o'zi qayta kirishni rad etishi mumkin (`data.status` false) —
+bu bizning qoidamiz emas.
 
 * **`bulk-release/`** (`{"schedule", "ids"}` yoki `{"schedule", "all":
   true}` + ro'yxat query'si, `BulkSelectionMixin`): `schedule` MAJBURIY,
@@ -1055,9 +1070,8 @@ client'ga `booking.required`; server o'qiydi — `lookup_candidate`):
 
 * Erkin rejim kodlari (409): `computer_not_in_schedule` (bazada yo'q yoki
   joyi yig'ilmagan — "bazada bor" yetmaydi), `computer_out_of_service`,
-  `computer_busy`, `candidate_already_finished` (`meta.seat_release` bor —
-  usiz yakunlagan qo'shni stolda qayta boshlardi; qayta kirish —
-  administrator biriktirsa). `details.current` — shu stol.
+  `computer_busy`. `details.current` — shu stol. Yakunlab chiqqan talabgor
+  ham shu qoidalar bilan qayta kiradi (yuqoridagi jadval).
 * JSHSHIR tekshiruvi joyni BAND QILMAYDI — `seat.auto_assign: true`
   (`meta.seat` ga muzlaydi, start AYNAN shunga qaraydi). FaceID/kamera
   darvozasida qolgan talabgor stolni egallab qolmasligi uchun.
@@ -2478,7 +2492,15 @@ biznes-mantiq) / `api/v1/{serializers,views,urls}.py`. View'lar yupqa.
   normallashtiriladi. Testda tozalash — `tests.utils.clear_throttle_windows`
   (`cache.clear()` ularga tegmaydi). Qolgan throttle'lar (login, chiqish
   paroli — `FailedAttemptThrottle.forgive` kesh tarixiga tayanadi) hali DRF
-  keshida.
+  keshida. **Qo'lda ochish — `python manage.py pinfl_unblock`** (standart
+  faqat ko'rsatadi: kompyuter, xodim, qachon ochiladi; `--apply`,
+  `--computer ID|INVENTAR`, `--pinfl`, `--scope device|operator|pinfl`):
+  faqat TO'LGAN oyna o'chiriladi, log'da JSHSHIR yo'q. Kalitni
+  `rl:throttle_pinfl_lookup_*` naqshi bilan qo'lda o'chirmang — prefikslar
+  bir-birining ichida, qurilma va operator kalitlari ham tushadi
+  (`pinfl_unblock._scope_of` — eng uzun prefiks). JSHSHIR kaliti —
+  `throttling.pinfl_ident` (throttle ham, buyruq ham). Redis o'chgan paytdagi
+  blok worker xotirasida — `systemctl restart proctoring-api`.
 * Har client login'i (ruxsat HA/YO'Q, manba IP, qurilma) →
   `backend/logs/client_access.log` (`client_access` logger), `AuditLog` ga emas.
   `KIRISH` qatorining formati (`settings.LOGGING` `access`) —

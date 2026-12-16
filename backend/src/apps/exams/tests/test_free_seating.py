@@ -9,7 +9,9 @@ Qo'riqlanadigan qoidalar — ular buzilsa oqibati jim:
     FaceID'dan o'tolmagan talabgor stolni egallab qolmasin;
   * band qilingandan keyin hammasi bron rejimidagidek (o'sha stolga
     bog'langan, «Yakunlash»/chetlashtirishda bo'shaydi);
-  * yakunlagan talabgor qo'shni stolda qaytadan boshlay olmaydi;
+  * yakunlagan (chetlashtirilgan ham) talabgor istalgan bo'sh stolda QAYTA
+    kiradi — yangi urinish (foydalanuvchi qarori; ilgari
+    `candidate_already_finished` bilan to'silardi);
   * oldindan biriktirilgan talabgor va uning joyi hurmat qilinadi;
   * bron rejimi (standart) o'zgarmagan.
 """
@@ -22,7 +24,6 @@ from django.test import TestCase
 from django.urls import reverse
 
 from apps.common.exceptions import (
-    CandidateAlreadyFinished,
     ComputerBusy,
     ComputerNotInSchedule,
     ComputerOutOfService,
@@ -120,21 +121,27 @@ class FreeSeatResolveTests(TestCase):
             self._resolve(uuid=self.pc1.machine_uuid, mac=self.pc1.mac_address)
         self.assertEqual(ctx.exception.detail.code, "device_binding_mismatch")
 
-    def test_finished_candidate_cannot_restart_on_another_desk(self):
+    def test_finished_candidate_restarts_on_any_free_desk(self):
         """
-        «Yakunlash» joyni bo'shatadi — erkin rejimda bu qayta kirish
-        imkoni bo'lib qolmasligi kerak (bron rejimida `seat_not_booked`).
+        Yakunlab (yoki chetlashtirilib) chiqqan talabgor QAYTA kiradi —
+        istalgan bo'sh stolda, administratorsiz. Joy band qilinmaydi.
         """
-        session = factories.make_session(
-            device=self.device, exam=self.schedule.exam, schedule=self.schedule, pinfl=PINFL,
-            meta={"seat_release": {"by": "finish"}},
-        )
-        self.assertIsNotNone(session)
-        with self.assertRaises(CandidateAlreadyFinished):
-            self._resolve()
-        # Administrator qarori — qayta biriktirish — yo'lni ochadi.
-        bookings.assign(self.schedule, PINFL, computer=self.pc2)
-        self.assertEqual(self._resolve()["computer_id"], self.pc2.pk)
+        for attempt, by in enumerate(("finish", "terminate"), start=1):
+            with self.subTest(by=by):
+                factories.make_session(
+                    device=self.device, exam=self.schedule.exam, schedule=self.schedule,
+                    pinfl=PINFL, status="finished", attempt_no=attempt,
+                    meta={"seat_release": {
+                        "by": by, "booking_id": self._booking(self.pc1).pk,
+                    }},
+                )
+                seat = self._resolve()
+                self.assertEqual(seat["computer_id"], self.pc2.pk)
+                self.assertTrue(seat["auto_assign"])
+                self.assertFalse(ComputerBooking.objects.filter(is_booked=True).exists())
+
+    def _booking(self, computer):
+        return ComputerBooking.objects.get(schedule=self.schedule, computer=computer)
 
     def test_without_schedule_free_seating_is_refused(self):
         """Joylar test sessiyasida - sessiyasiz erkin joylashuv ishlay olmaydi."""
@@ -232,13 +239,14 @@ class ClaimForSessionTests(RedisStateMixin, TestCase):
         seat = self._seat()
         self.assertFalse(seat.is_booked)
         self.assertEqual(seat.finished_count, 1)
-        # Yakunlagan talabgor qayta kira olmaydi.
-        with self.assertRaises(CandidateAlreadyFinished):
-            bookings.resolve_candidate_seat(
-                schedule=self.schedule, pinfl=PINFL, device=self.device,
-                machine_uuid=self.pc1.machine_uuid, mac_address=self.pc1.mac_address,
-                booking_required=False,
-            )
+        # Yakunlagan talabgor qayta kiradi — joy yana start'da olinadi.
+        again = bookings.resolve_candidate_seat(
+            schedule=self.schedule, pinfl=PINFL, device=self.device,
+            machine_uuid=self.pc1.machine_uuid, mac_address=self.pc1.mac_address,
+            booking_required=False,
+        )
+        self.assertEqual((again["computer_id"], again["auto_assign"]), (self.pc1.pk, True))
+        self.assertFalse(self._seat().is_booked)
 
 
 class FreeSeatingStartApiTests(CameraApiTestCase):

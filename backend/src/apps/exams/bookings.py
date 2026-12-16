@@ -46,7 +46,6 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.common.exceptions import (
-    CandidateAlreadyFinished,
     ComputerBusy,
     ComputerNotInSchedule,
     ComputerOutOfService,
@@ -567,10 +566,8 @@ def _release_locked(booking: ComputerBooking, *, ended_session, user=None, by: s
     kiradi va yakunlaganlarning joyi shu yo'l bilan bo'shatilsa
     sessiyada birorta band/ishlatilgan joy qolmay, bron tekshiruvi
     JIMGINA o'chardi; `_seat_lock` ham joy tarixini shu hisoblagichdan
-    biladi. `meta.seat_release` esa erkin rejimda yakunlagan talabgorni
-    boshqa stolda qayta boshlashdan to'xtatadi (`candidate_finished_here`)
-    — bron rejimida uni joysizlik to'xtatadi; ikkalasida qayta kirish
-    faqat administrator qayta biriktirsa.
+    biladi. `meta.seat_release.booking_id` esa bron rejimida qayta kelgan
+    talabgorni AYNAN shu joyga qaytaradi (`released_seat`, `_returning_seat`).
     """
     finished = _ended_on_booking(booking, ended_session)
     update_fields = ["pinfl", "is_booked", "booked_at", "booked_by", "updated_at"]
@@ -838,8 +835,8 @@ def bookings_enforced(schedule: ExamSchedule | None) -> bool:
     # `finished_count` HAM hisobga olinadi: yakunlagan talabgorning joyi
     # bo'shaydi (`release_after_session`) va oxirgisi yakunlagach sessiyada
     # birorta band joy qolmaydi. Faqat `is_booked` ga qaralsa, o'sha
-    # zahoti tekshiruv o'char va yakunlagan talabgor ham, bronsiz
-    # begona ham istalgan stolda qayta kira olardi.
+    # zahoti tekshiruv o'char: bronsiz begona istalgan stolda kirardi,
+    # yakunlab qaytgan talabgor esa o'z joyiga (`_returning_seat`) emas.
     return ComputerBooking.objects.filter(
         Q(is_booked=True) | Q(finished_count__gt=0), schedule=schedule
     ).exists()
@@ -963,12 +960,24 @@ def resolve_candidate_seat(
     )
     if booking is None:
         if booking_required:
-            raise SeatNotBooked()
+            return _returning_seat(
+                schedule=schedule, pinfl=pinfl, device=device,
+                machine_uuid=machine_uuid, mac_address=mac_address,
+            )
         return _free_seat(
             schedule=schedule, pinfl=pinfl, device=device,
             machine_uuid=machine_uuid, mac_address=mac_address,
         )
+    return _seat_here(booking, device=device, machine_uuid=machine_uuid, mac_address=mac_address)
 
+
+def _seat_here(booking: ComputerBooking, *, device=None, machine_uuid: str = "", mac_address: str = "") -> dict:
+    """
+    Talabgor `booking` dagi kompyuterda o'tiribdimi — bron qoidasi.
+
+    Biriktirilgan talabgor ham, joyiga QAYTGAN talabgor ham
+    (`_returning_seat`) shu bitta tekshiruvdan o'tadi.
+    """
     seat = computer_payload(booking.computer)
     if not booking.is_active:
         raise SeatOutOfService(extra={"seat": seat})
@@ -998,19 +1007,63 @@ def resolve_candidate_seat(
     return seat
 
 
-def candidate_finished_here(schedule: ExamSchedule, pinfl: str) -> bool:
+def released_seat(schedule: ExamSchedule, pinfl: str) -> ComputerBooking | None:
     """
-    Talabgorning shu sessiyadagi joyi YAKUN bilan bo'shatilganmi.
+    Talabgorning shu sessiyada YAKUN bilan bo'shagan OXIRGI joyi.
 
-    Iz sessiyada (`meta.seat_release`) — bron qatorida emas: bo'shagan
-    joy darhol keyingi talabgorga o'tadi va qatorda oldingi egasining
-    JSHSHIR'i qolmaydi.
+    Iz sessiyada (`meta.seat_release.booking_id`) — bron qatorida emas:
+    bo'shagan joy darhol keyingi talabgorga o'tadi va qatorda oldingi
+    egasining JSHSHIR'i qolmaydi. Bo'shatish qanday bo'lganidan
+    (`by`: «Yakunlash», chetlashtirish, panel) qat'i nazar.
     """
     from apps.proctoring.models import ExamSession
 
-    return ExamSession.objects.filter(
-        schedule_id=schedule.pk, pinfl=pinfl, meta__has_key="seat_release"
-    ).exists()
+    booking_id = (
+        ExamSession.objects.filter(
+            schedule_id=schedule.pk, pinfl=pinfl, meta__has_key="seat_release"
+        )
+        .order_by("-pk")
+        .values_list("meta__seat_release__booking_id", flat=True)
+        .first()
+    )
+    if not booking_id:
+        return None
+    return (
+        ComputerBooking.objects.select_related("computer__zone__region")
+        .filter(pk=booking_id, schedule=schedule)
+        .first()
+    )
+
+
+def _returning_seat(
+    *, schedule: ExamSchedule, pinfl: str, device=None,
+    machine_uuid: str = "", mac_address: str = "",
+) -> dict:
+    """
+    Bron rejimi: joysiz talabgor — YAKUNLAB chiqib, QAYTA kelganmi.
+
+    Talabgor imtihonni yakunlagach (yoki chetlashtirilgach) joyi
+    bo'shaydi (`release_after_session`) va ilgari u `seat_not_booked`
+    olardi — qayta kirish faqat administrator qayta biriktirsa edi.
+    Endi (foydalanuvchi qarori) qayta kirish ochiq, lekin FAQAT O'SHA
+    JOYGA va u hali bo'sh bo'lsa: joy oraliqda boshqa talabgorga
+    berilgan bo'lsa — avvalgidek administrator yangi joy biriktiradi.
+
+    Joy shu yerda BAND QILINMAYDI (`auto_assign`, erkin rejimdagidek):
+    `proctoring/start/` da kuzatuv bilan bitta tranzaksiyada qaytadi
+    (`claim_for_session`) — FaceID'dan o'tolmagan talabgor uni egallab
+    qolmasligi uchun; oraliqda band bo'lsa start `computer_busy` beradi.
+    """
+    previous = released_seat(schedule, pinfl)
+    if previous is None:
+        raise SeatNotBooked()
+    if previous.is_booked:
+        raise SeatNotBooked(
+            "Talabgorning oldingi joyi ({}) boshqa talabgorga berilgan — administrator "
+            "yangi joy biriktirishi kerak".format(previous.computer.label)
+        )
+    seat = _seat_here(previous, device=device, machine_uuid=machine_uuid, mac_address=mac_address)
+    return {**seat, "auto_assign": True}
 
 
 def _free_seat(
@@ -1028,14 +1081,15 @@ def _free_seat(
     start AYNAN shunga qaraydi: profil oraliqda o'zgarsa ham qaror bir
     xil qoladi.
 
-    Tekshiruv TARTIBI operatorning keyingi qadami bo'yicha: avval
-    talabgorning o'zi (yakunlagan bo'lsa hech qaysi stol yordam
-    bermaydi), keyin stol (boshqa stolga o'tkazish), oxirida qurilma
-    biriktiruvi (administrator).
-    """
-    if candidate_finished_here(schedule, pinfl):
-        raise CandidateAlreadyFinished()
+    Tekshiruv TARTIBI operatorning keyingi qadami bo'yicha: avval stol
+    (boshqa stolga o'tkazish), oxirida qurilma biriktiruvi (administrator).
 
+    YAKUNLAB CHIQQAN talabgor ham shu yo'ldan qayta kiradi — istalgan bo'sh
+    stolda (foydalanuvchi qarori; ilgari `candidate_already_finished` bilan
+    to'silardi va qayta kirish faqat administrator biriktirsa edi).
+    Chetlashtirilgan talabgor ham — chetlashtirish shu sessiyadan chiqaradi,
+    keyingi kirishni to'smaydi. Har kirish yangi sessiya (`attempt_no`).
+    """
     bound = device.computer if device is not None else None
     zone_id = bound.zone_id if bound is not None else schedule.zone_id
     here = _machine_here(bound, zone_id, machine_uuid=machine_uuid, mac_address=mac_address)

@@ -75,8 +75,9 @@ const bulkReleaseMessage = ({ released = 0, finished = 0, skipped = [] }: ApiRec
   ].filter(Boolean).join(' · ')
 
 const BULK_RELEASE_NOTE =
-  'Imtihonni yakunlagan talabgorlar yakun sifatida qayd etiladi va shu sessiyaga qayta kira ' +
-  'olmaydi (kerak bo‘lsa qayta biriktiring). Hali kelmaganlarning biriktiruvi olib tashlanadi. ' +
+  'Imtihonni yakunlagan talabgorlar yakun sifatida qayd etiladi; qaytsa, joyi hali bo‘sh bo‘lsa ' +
+  'shu joyga qayta kiradi (erkin joylashuvda — istalgan bo‘sh stolga). Hali kelmaganlarning ' +
+  'biriktiruvi olib tashlanadi. ' +
   'Imtihondagi talabgorlarning joyiga tegilmaydi.'
 
 /**
@@ -342,7 +343,7 @@ export default function ComputerBookings() {
         title="Joyni bo‘shatish"
         description={
           seatEnded(releasing)
-            ? `${ENDED_HINT}. Joy keyingi talabgorga beriladi, bo‘shatish yakun sifatida qayd etiladi; talabgor shu sessiyaga qayta kira olmaydi (kerak bo‘lsa qayta biriktiring).`
+            ? `${ENDED_HINT}. Joy keyingi talabgorga beriladi, bo‘shatish yakun sifatida qayd etiladi. Talabgor qaytsa, joy hali bo‘sh bo‘lsa shu joyga qayta kiradi (erkin joylashuvda — istalgan bo‘sh stolga).`
             : 'Talabgor bu kompyuterdan olib tashlanadi. U boshqa joyga biriktirilmaguncha JSHSHIR tekshiruvida «hech qaysi kompyuterga biriktirilmagan» deb qaytariladi.'
         }
         details={
@@ -1123,7 +1124,7 @@ function PickBar({
 
 /**
  * Ommaviy bo'shatish tasdig'i — NIMA bo'lishini tarkibi bilan aytadi:
- * imtihoni tugaganlar yakun sifatida qayd etiladi (qayta kira olmaydi),
+ * imtihoni tugaganlar yakun sifatida qayd etiladi (qaytsa — bo'sh qolgan joyiga kiradi),
  * hali kelmaganlarning esa faqat biriktiruvi olinadi. Ro'yxat — qaysi
  * stollar ekani (raqam va JSHSHIR), tasodifiy belgi ko'zdan qochmasin.
  */

@@ -445,25 +445,6 @@ class ComputerBusy(DomainError):
     default_code = "computer_busy"
 
 
-class CandidateAlreadyFinished(DomainError):
-    """
-    Talabgor shu test sessiyasida imtihonni YAKUNLAGAN (joyi bo'shatilgan).
-
-    Bron rejimida bunday talabgor joysiz qoladi va `seat_not_booked`
-    oladi - qayta kirish faqat administrator qayta biriktirsa. Erkin
-    joylashuvda shu qoida saqlanadi: aks holda «Yakunlash» dan yoki
-    chetlashtirishdan keyin u qo'shni bo'sh stolda testni qaytadan
-    boshlardi.
-    """
-
-    status_code = status.HTTP_409_CONFLICT
-    default_detail = (
-        "Talabgor bu test sessiyasida imtihonni yakunlagan — qayta kirish uchun "
-        "administrator uni kompyuterga biriktirishi kerak"
-    )
-    default_code = "candidate_already_finished"
-
-
 class ScreenshotRejected(DomainError):
     """
     Yuklangan fayl rasm emas yoki ruxsat etilmagan formatda.

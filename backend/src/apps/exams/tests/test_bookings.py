@@ -561,10 +561,12 @@ class ReleaseAfterFinishTests(RedisStateMixin, TestCase):
         self.session.refresh_from_db()
         self.assertEqual(self.session.status, "terminated")
         self.assertEqual(self.session.meta["seat_release"]["by"], "terminate")
-        # Chetlashtirilgan talabgor qayta kira olmaydi — bron tekshiruvi
-        # oxirgi joy bo'shagach ham ishlaydi.
+        # Chetlashtirilgan talabgor ham QAYTA kiradi — faqat o'z joyiga
+        # (`_returning_seat`); bron tekshiruvi oxirgi joy bo'shagach ham ishlaydi.
+        seat = bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=PINFL, device=self.device)
+        self.assertEqual((seat["computer_id"], seat["auto_assign"]), (self.pc1.pk, True))
         with self.assertRaises(SeatNotBooked):
-            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=PINFL, device=self.device)
+            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=OTHER, device=self.device)
 
     def test_finish_without_booking_is_not_an_error(self):
         from apps.proctoring.services import session as session_service
@@ -582,8 +584,8 @@ class ReleaseAfterFinishTests(RedisStateMixin, TestCase):
         """
         Oxirgi talabgor yakunlagach ham bron tekshiruvi O'CHMAYDI.
 
-        Aks holda yakunlagan talabgor ham, bronsiz begona ham istalgan
-        stolda qayta kira olardi.
+        Aks holda bronsiz begona istalgan stolda kirardi, yakunlagan
+        talabgor esa o'z joyiga emas, istalgan stolga qaytardi.
         """
         from apps.proctoring.services import session as session_service
 
@@ -592,7 +594,13 @@ class ReleaseAfterFinishTests(RedisStateMixin, TestCase):
         self.assertFalse(ComputerBooking.objects.filter(is_booked=True).exists())
         self.assertTrue(bookings.bookings_enforced(self.schedule))
         with self.assertRaises(SeatNotBooked):
-            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=PINFL, device=self.device)
+            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=OTHER, device=self.device)
+        self.assertEqual(
+            bookings.resolve_candidate_seat(
+                schedule=self.schedule, pinfl=PINFL, device=self.device
+            )["computer_id"],
+            self.pc1.pk,
+        )
 
     def test_endpoint_releases_only_with_completed_flag(self):
         from apps.proctoring.services import session as session_service
@@ -767,13 +775,19 @@ class BulkReleaseTests(TestCase):
 
         self.assertFalse(ComputerBooking.objects.filter(is_booked=True).exists())
         self.assertTrue(bookings.bookings_enforced(self.schedule))
+        # Bronsiz talabgor avvalgidek to'siladi; yakunlagani — O'Z joyiga
+        # yo'naltiriladi (qayta kirish, `_returning_seat`).
         with self.assertRaises(SeatNotBooked):
+            bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=self.absent_pinfl)
+        with self.assertRaises(WrongComputer) as ctx:
             bookings.resolve_candidate_seat(schedule=self.schedule, pinfl=self.ended_pinfl)
+        self.assertEqual(ctx.exception.extra["seat"]["number"], 1)
 
-    def test_free_seating_keeps_the_finished_candidate_out(self):
-        """Erkin rejimda yakunlagan talabgor boshqa stolda qayta boshlay olmaydi."""
+    def test_panel_release_remembers_the_seat_for_reentry(self):
+        """Panelda bo'shatilgan joy — qayta kelgan talabgorning joyi (`released_seat`)."""
         bookings.release(self.ended)
-        self.assertTrue(bookings.candidate_finished_here(self.schedule, self.ended_pinfl))
+        self.assertEqual(bookings.released_seat(self.schedule, self.ended_pinfl).pk, self.ended.pk)
+        self.assertIsNone(bookings.released_seat(self.schedule, self.absent_pinfl))
 
     def test_absent_candidate_is_a_plain_release(self):
         bookings.release(self.absent)

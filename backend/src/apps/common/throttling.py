@@ -413,15 +413,26 @@ class PinflLookupThrottle(AtomicScopedThrottle):
     public_scope = "pinfl"
 
     def get_ident_value(self, request, view):
-        from apps.common.utils.crypto import normalize_pinfl, opaque_key
-
         pinfl = (request.data or {}).get("pinfl")
         if not pinfl:
             return None
-        digits = normalize_pinfl(pinfl) or str(pinfl).strip()
-        # Domen prefiksi: sessiya qulflaridagi `opaque_key(pinfl)` bilan bir xil
-        # identifikator chiqmasin.
-        return opaque_key("throttle:pinfl:" + digits)
+        return pinfl_ident(pinfl)
+
+
+def pinfl_ident(pinfl) -> str:
+    """
+    `PinflLookupThrottle` kalitidagi JSHSHIR identifikatori.
+
+    Alohida funksiya: `manage.py pinfl_unblock --pinfl` aynan shu kalitni
+    hisoblab topadi — qoida ikki joyda yozilsa, buyruq jimgina boshqa
+    kalitni o'chirardi.
+    """
+    from apps.common.utils.crypto import normalize_pinfl, opaque_key
+
+    digits = normalize_pinfl(pinfl) or str(pinfl).strip()
+    # Domen prefiksi: sessiya qulflaridagi `opaque_key(pinfl)` bilan bir xil
+    # identifikator chiqmasin.
+    return opaque_key("throttle:pinfl:" + digits)
 
 
 def device_user_ident(request) -> str:

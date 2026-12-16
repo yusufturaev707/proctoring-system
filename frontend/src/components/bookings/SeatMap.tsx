@@ -985,7 +985,8 @@ export function SeatPanel({
           {seatEnded(seat) && (
             <Alert severity="warning" icon={<DoneAllIcon />}>
               {ENDED_HINT}. Bo‘shatsangiz yakun sifatida qayd etiladi va joy keyingi talabgorga
-              beriladi; talabgor shu sessiyaga qayta kira olmaydi (kerak bo‘lsa qayta biriktiring).
+              beriladi. Talabgor qaytsa, joy hali bo‘sh bo‘lsa shu joyga qayta kiradi (erkin
+              joylashuvda — istalgan bo‘sh stolga).
             </Alert>
           )}
 
